@@ -1,6 +1,7 @@
 .git
 node_modules
 .playwright-browsers
+.gdrive-cache
 *.mp4
 *.log
 *.tmp

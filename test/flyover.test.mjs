@@ -15,9 +15,15 @@ import {
   mapFlyoverToRouteProgress,
   mapRouteToFlyoverProgress
 } from '../public/js/flyover-math.mjs';
-import { FfmpegEncodeManager, unpackFrameBatch } from '../lib/encoder.mjs';
+import {
+  FfmpegEncodeManager,
+  buildEncoderSpec,
+  detectH264Encoder,
+  unpackFrameBatch
+} from '../lib/encoder.mjs';
 import { createAppServer } from '../server.mjs';
 import {
+  buildPrewarmWaypoints,
   buildStyleObject,
   getBasemapTiles,
   isPointInFrontOfCamera
@@ -32,7 +38,21 @@ import {
   parseCliArgs,
   resolvePlaywrightBrowsersPath
 } from '../lib/cli-config.mjs';
+import {
+  DEFAULT_GDRIVE_FOLDER_ID,
+  createGdriveClient,
+  isExplicitDriveInput,
+  parseDriveRef,
+  sortActivityFilesNewestFirst
+} from '../lib/gdrive.mjs';
 import { buildChromiumArgs, resolveEffectiveWebglOrder } from '../cli.mjs';
+import {
+  AAC_STEREO_44100_DESC,
+  SILENT_AAC_STEREO_44100_FRAME,
+  computeWebCodecsBitrate,
+  getWebCodecsCodecCandidates,
+  muxSilentStereoAac
+} from '../public/js/exporter.mjs';
 import {
   applyActivityToState,
   createStudioState,
@@ -1028,7 +1048,7 @@ test('syncStudioControlsFromState and canvas/format helpers stay consistent with
   assert.equal(mockEls.chkHudElevation.checked, false);
   assert.equal(mockEls.chkHudSpeed.checked, true);
   assert.equal(mockEls.chkHudHr.checked, true);
-  assert.equal(mockEls.selectColorMode.value, 'orange');
+  assert.equal(mockEls.selectColorMode.value, 'pace');
   assert.equal(mockEls.selectSpeedMode.value, 'pace');
   assert.equal(mockEls.splitUnitBtns[0].classList.has('active'), true);
   assert.equal(mockEls.splitUnitBtns[1].classList.has('active'), false);
@@ -1041,6 +1061,7 @@ test('cli-config parses flags, merges JSON config with overrides, and validates 
   try {
     const tpl = buildTemplateConfig();
     assert.equal(tpl.presetId, 'reels_9_16');
+    assert.equal(tpl.colorMode, 'pace');
     assert.equal(tpl.speedMode, 'pace');
     assert.equal(tpl.splitLabelSize, 2.0);
     assert.equal(tpl.splitLeadAheadSec, 0.2);
@@ -1284,4 +1305,218 @@ test('finale summary card omits the TCX filename/title header and renders summar
     !texts.some((t) => t.includes('My Secret Export 2026')),
     'Finale summary card must not render the TCX filename/title header'
   );
+});
+
+test('gdrive client parses URLs/IDs, sorts newest TCX first, and powers /api/gdrive/* and CLI flags', async () => {
+  const sampleFolderId = '1ExampleFolderId00000001';
+  const sampleFileId = '1ExampleFileId0000000002';
+
+  // 1. URL / URI / ID parsing
+  assert.throws(() => parseDriveRef('', { defaultFolderId: '' }), /No default Google Drive folder configured/);
+  assert.deepEqual(parseDriveRef('', { defaultFolderId: sampleFolderId }), {
+    kind: 'folder',
+    id: sampleFolderId,
+    isDefault: true
+  });
+  assert.deepEqual(
+    parseDriveRef(`https://drive.google.com/drive/folders/${sampleFolderId}?usp=sharing`),
+    { kind: 'folder', id: sampleFolderId, isDefault: false }
+  );
+  assert.deepEqual(
+    parseDriveRef(`https://drive.google.com/file/d/${sampleFileId}/view?usp=sharing`),
+    { kind: 'file', id: sampleFileId, isDefault: false }
+  );
+  assert.deepEqual(parseDriveRef(sampleFileId), {
+    kind: 'unknown',
+    id: sampleFileId,
+    isDefault: false
+  });
+  assert.equal(isExplicitDriveInput(`https://drive.google.com/file/d/${sampleFileId}/view`), true);
+  assert.equal(isExplicitDriveInput('gdrive:latest'), true);
+  assert.equal(isExplicitDriveInput('my-local-run.tcx'), false);
+  assert.throws(() => parseDriveRef('https://example.com/file.tcx'), /Unsupported URL host/);
+
+  // 2. Sorting filters out folders/non-TCX and orders newest modifiedTime first
+  const sorted = sortActivityFilesNewestFirst([
+    { id: 'f1', name: 'old.tcx', mimeType: 'text/xml', modifiedTime: '2026-11-01T00:00:00Z', size: '1000' },
+    { id: 'dir', name: 'subfolder.tcx', mimeType: 'application/vnd.google-apps.folder', modifiedTime: '2026-12-30T00:00:00Z' },
+    { id: 'txt', name: 'notes.txt', mimeType: 'text/plain', modifiedTime: '2026-12-30T00:00:00Z' },
+    { id: 'f2', name: 'latest.tcx', mimeType: 'text/xml', modifiedTime: '2026-12-20T07:30:00Z', size: '3553569' },
+    { id: 'f3', name: 'mid.gpx', mimeType: 'application/xml', modifiedTime: '2026-12-05T10:00:00Z', size: '2000' }
+  ]);
+  assert.deepEqual(sorted.map((f) => f.id), ['f2', 'f3', 'f1']);
+
+  // 3. Mock gdrive client + server endpoints (/api/gdrive/files and /api/gdrive/file)
+  const os = await import('node:os');
+  const tmpCacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'flyover-gdrive-cache-'));
+  const sampleXml = await fs.readFile(path.join(SAMPLES_DIR, 'central-park-tempo.tcx'), 'utf8');
+  const mockClient = createGdriveClient({
+    cacheDir: tmpCacheDir,
+    defaultFolderId: sampleFolderId,
+    defaultFolderLabel: 'Example Workouts',
+    runGdrive: async (args) => {
+      const cmd = `${args[0]} ${args[1]}`;
+      if (cmd === 'readonly ls') {
+        return {
+          stdout: JSON.stringify([
+            { id: '1oldFileId00000001', name: '2026-06-01 Easy.tcx', mimeType: 'text/xml', modifiedTime: '2026-06-01T08:00:00Z', size: '12345' },
+            { id: '1newFileId00000002', name: '2026-06-15 Tempo.tcx', mimeType: 'text/xml', modifiedTime: '2026-06-15T07:30:00Z', size: '54321' }
+          ])
+        };
+      }
+      if (cmd === 'readonly info') {
+        const id = args[2];
+        if (id === sampleFolderId) {
+          return { stdout: JSON.stringify({ id, name: 'Example Workouts', mimeType: 'application/vnd.google-apps.folder' }) };
+        }
+        return {
+          stdout: JSON.stringify({
+            id,
+            name: '2026-06-15 Tempo.tcx',
+            mimeType: 'text/xml',
+            modifiedTime: '2026-06-15T07:30:00Z',
+            size: '54321'
+          })
+        };
+      }
+      if (cmd === 'readonly download') {
+        const outIdx = args.indexOf('--out');
+        await fs.writeFile(args[outIdx + 1], sampleXml, 'utf8');
+        return { stdout: 'Downloaded' };
+      }
+      throw new Error(`Unexpected gdrive args: ${args.join(' ')}`);
+    }
+  });
+
+  const server = createAppServer({ gdriveClient: mockClient });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const listRes = await fetch(`${baseUrl}/api/gdrive/files`);
+    assert.equal(listRes.status, 200);
+    const listData = await listRes.json();
+    assert.equal(listData.ok, true);
+    assert.equal(listData.folderId, sampleFolderId);
+    assert.equal(listData.folderName, 'Example Workouts');
+    assert.equal(listData.files[0].name, '2026-06-15 Tempo.tcx');
+
+    const latestRes = await fetch(`${baseUrl}/api/gdrive/file`);
+    assert.equal(latestRes.status, 200);
+    const latestData = await latestRes.json();
+    assert.equal(latestData.ok, true);
+    assert.equal(latestData.id, '1newFileId00000002');
+    assert.equal(latestData.name, '2026-06-15 Tempo.tcx');
+    assert.ok(latestData.xml.includes('<TrainingCenterDatabase'));
+    assert.equal(latestData.source, 'live');
+
+    // Verify disk-cache fallback works when gdrive CLI has no standalone daemon credentials
+    const unauthClient = createGdriveClient({
+      cacheDir: tmpCacheDir,
+      defaultFolderId: sampleFolderId,
+      defaultFolderLabel: 'Example Workouts',
+      runGdrive: async () => {
+        const err = new Error('no credentials found');
+        err.stderr = "no credentials found: run 'gdrive auth login' to log in";
+        throw err;
+      },
+      fetchImpl: null
+    });
+    const cachedListing = await unauthClient.listFolder(sampleFolderId);
+    assert.equal(cachedListing.source, 'cache');
+    assert.equal(cachedListing.files[0].id, '1newFileId00000002');
+    const cachedFile = await unauthClient.loadRef(sampleFolderId);
+    assert.equal(cachedFile.source, 'cache');
+    assert.equal(cachedFile.name, '2026-06-15 Tempo.tcx');
+    assert.ok(cachedFile.xml.includes('<TrainingCenterDatabase'));
+  } finally {
+    await server.encoderManager.disposeAll();
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpCacheDir, { recursive: true, force: true });
+  }
+
+  // 4. CLI resolves --gdrive and Drive URLs cleanly
+  const cliDefaultDrive = await loadAndResolveCliJob(['--gdrive', '--out', 'latest.mp4']);
+  assert.equal(cliDefaultDrive.gdriveRef, 'gdrive:latest');
+  assert.equal(cliDefaultDrive.inputPath, null);
+  assert.equal(cliDefaultDrive.state.colorMode, 'pace');
+
+  const cliUrlDrive = await loadAndResolveCliJob([
+    `https://drive.google.com/file/d/${sampleFileId}/view`
+  ]);
+  assert.equal(cliUrlDrive.gdriveRef, `https://drive.google.com/file/d/${sampleFileId}/view`);
+  assert.equal(cliUrlDrive.inputPath, null);
+  assert.equal(cliUrlDrive.outputPath, null);
+});
+
+test('buildPrewarmWaypoints scales density with route distance and densely covers Intro and Finale pullback', () => {
+  const shortPts = buildPrewarmWaypoints({ totalDistanceM: 3000 });
+  const halfMarathonPts = buildPrewarmWaypoints({ totalDistanceM: 21280 });
+  const ultraPts = buildPrewarmWaypoints({ totalDistanceM: 80000 });
+
+  assert.equal(shortPts[0], 0);
+  assert.equal(shortPts[shortPts.length - 1], 1);
+  assert.ok(halfMarathonPts.length > shortPts.length, '21K route should prewarm more viewpoints than 3K route');
+  assert.ok(ultraPts.length <= 65, 'Waypoint count should be capped reasonably for ultra distances');
+
+  // Monotonically increasing and dense across Finale (0.86..1.0)
+  for (let i = 1; i < halfMarathonPts.length; i += 1) {
+    assert.ok(halfMarathonPts[i] > halfMarathonPts[i - 1], 'Prewarm waypoints must be strictly increasing');
+  }
+  const finalePts = halfMarathonPts.filter((vp) => vp >= ACT_TIMING.FLYOVER_END);
+  assert.ok(finalePts.length >= 6, `Expected >= 6 Finale pullback waypoints (got ${finalePts.length})`);
+});
+
+test('encoder specs configure GPU hardware encoders and CPU fallback cleanly', () => {
+  const nvenc = buildEncoderSpec('h264_nvenc');
+  assert.equal(nvenc.isHardware, true);
+  assert.ok(nvenc.codecArgs.includes('h264_nvenc'));
+  assert.ok(nvenc.codecArgs.includes('main'));
+
+  const vaapi = buildEncoderSpec('h264_vaapi', { vaapiDevice: '/dev/dri/renderD128' });
+  assert.equal(vaapi.isHardware, true);
+  assert.ok(vaapi.preInputArgs.includes('/dev/dri/renderD128'));
+  assert.ok(vaapi.vf.includes('hwupload'));
+
+  const cpu = buildEncoderSpec('libx264');
+  assert.equal(cpu.isHardware, false);
+  assert.ok(cpu.codecArgs.includes('libx264'));
+
+  assert.equal(detectH264Encoder({ preferred: 'libx264', probeHardware: false }), 'libx264');
+  const autoEnc = detectH264Encoder({ preferred: 'auto', probeHardware: true });
+  assert.ok(['h264_nvenc', 'h264_videotoolbox', 'h264_vaapi', 'h264_qsv', 'libx264', 'libopenh264'].includes(autoEnc));
+});
+
+test('WebCodecs exporter selects level-appropriate AVC codecs and muxes silent 44.1 kHz stereo AAC', () => {
+  const st = createStudioState();
+  assert.equal(st.exportEngine, 'webcodecs');
+  assert.equal(buildRenderSettings(st).exportEngine, 'webcodecs');
+  assert.equal(Object.prototype.hasOwnProperty.call(buildTemplateConfig(), 'exportEngine'), false);
+
+  assert.equal(computeWebCodecsBitrate(720, 1280, 30), 6_000_000);
+  assert.equal(computeWebCodecsBitrate(1080, 1920, 30), 12_000_000);
+  assert.equal(computeWebCodecsBitrate(1080, 1920, 60), 18_000_000);
+
+  assert.equal(getWebCodecsCodecCandidates(1080, 1920, 30)[0], 'avc1.4D4029');
+  assert.equal(getWebCodecsCodecCandidates(1080, 1920, 60)[0], 'avc1.4D402A');
+
+  const chunks = [];
+  const mockMuxer = {
+    addAudioChunkRaw(data, type, timestamp, duration, meta) {
+      chunks.push({ data, type, timestamp, duration, meta });
+    }
+  };
+  const count = muxSilentStereoAac(mockMuxer, 15);
+  assert.equal(count, Math.ceil((15 * 44100) / 1024));
+  assert.equal(chunks.length, count);
+  assert.equal(chunks[0].type, 'key');
+  assert.equal(chunks[0].timestamp, 0);
+  assert.deepEqual(chunks[0].data, SILENT_AAC_STEREO_44100_FRAME);
+  assert.equal(chunks[0].meta.decoderConfig.codec, 'mp4a.40.2');
+  assert.equal(chunks[0].meta.decoderConfig.sampleRate, 44100);
+  assert.equal(chunks[0].meta.decoderConfig.numberOfChannels, 2);
+  assert.deepEqual(chunks[0].meta.decoderConfig.description, AAC_STEREO_44100_DESC);
+  assert.equal(chunks[1].meta, undefined);
+  assert.ok(chunks[chunks.length - 1].timestamp + chunks[chunks.length - 1].duration >= 15_000_000);
 });

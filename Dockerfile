@@ -15,7 +15,7 @@ ENV NODE_ENV=production \
     PORT=3456
 
 COPY package.json server.mjs ./
-COPY lib/encoder.mjs ./lib/encoder.mjs
+COPY lib/encoder.mjs lib/gdrive.mjs ./lib/
 COPY public ./public
 
 USER node

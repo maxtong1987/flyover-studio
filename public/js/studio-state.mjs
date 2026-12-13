@@ -5,6 +5,7 @@ export const DEFAULT_STUDIO_STATE = Object.freeze({
   timeline: null,
   presetId: 'reels_9_16',
   quality: 'full', // 'full' | 'fast'
+  exportEngine: 'webcodecs', // 'webcodecs' | 'ffmpeg'
   durationSec: 30,
   fps: 30,
   mapStyle: 'satellite',
@@ -20,7 +21,7 @@ export const DEFAULT_STUDIO_STATE = Object.freeze({
   glowIntensity: 1.2,
   trackSmoothness: 0.4,
   exaggeration: 1.4,
-  colorMode: 'orange',
+  colorMode: 'pace',
   cameraMode: 'chase',
   speedMode: 'pace', // 'pace' | 'constant'
   pitch: 54,
@@ -48,6 +49,7 @@ export const DEFAULT_STUDIO_STATE = Object.freeze({
 export const DEFAULT_TIMELINE_SAMPLES = 950;
 
 export const RENDER_SETTING_KEYS = Object.freeze([
+  'exportEngine',
   'durationSec',
   'fps',
   'mapStyle',

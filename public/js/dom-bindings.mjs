@@ -70,7 +70,8 @@ export function syncStudioControlsFromState(els, state) {
     [els.styleCards, 'style', 'mapStyle'],
     [els.splitUnitBtns, 'splitUnit', 'splitUnit'],
     [els.presetCards, 'preset', 'presetId'],
-    [els.qualityBtns, 'quality', 'quality']
+    [els.qualityBtns, 'quality', 'quality'],
+    [els.engineBtns, 'engine', 'exportEngine']
   ];
   for (const [buttons, dataKey, stateKey] of buttonGroups) {
     if (!buttons) continue;
@@ -86,6 +87,13 @@ export function collectStudioElements(doc = document) {
     encoderPill: byId('encoder-pill'),
     dropZone: byId('drop-zone'),
     fileInput: byId('tcx-file-input'),
+    gdrivePanel: byId('gdrive-panel'),
+    gdriveFolderLabel: byId('gdrive-folder-label'),
+    selectGdriveFile: byId('select-gdrive-file'),
+    btnGdriveRefresh: byId('btn-gdrive-refresh'),
+    inputGdriveRef: byId('input-gdrive-ref'),
+    btnGdriveLoad: byId('btn-gdrive-load'),
+    gdriveStatus: byId('gdrive-status'),
     sampleBtns: all('.sample-btn'),
     errorBanner: byId('error-banner'),
     summaryDist: byId('summary-dist'),
@@ -155,6 +163,7 @@ export function collectStudioElements(doc = document) {
     hrDataBadge: byId('hr-data-badge'),
     chkHudSummary: byId('chk-hud-summary'),
     qualityBtns: all('#quality-segmented .seg-btn'),
+    engineBtns: all('#engine-segmented .seg-btn'),
     selectDuration: byId('select-duration'),
     selectFps: byId('select-fps'),
     exportTargetDim: byId('export-target-dim'),
@@ -162,6 +171,7 @@ export function collectStudioElements(doc = document) {
     exportModal: byId('export-modal'),
     btnCloseModal: byId('btn-close-modal'),
     exportPreviewVideo: byId('export-preview-video'),
+    modalEngine: byId('modal-engine'),
     modalRes: byId('modal-res'),
     modalSize: byId('modal-size'),
     downloadMp4Btn: byId('download-mp4-btn'),
@@ -230,8 +240,32 @@ function bindFileDropZone(dropZone, fileInput, onFile) {
 }
 
 export function bindStudioControls(els, state, actions) {
-  // 1. File Upload & Samples
+  // 1. File Upload, Google Drive & Samples
   bindFileDropZone(els.dropZone, els.fileInput, actions.onFileSelected);
+  if (els.selectGdriveFile) {
+    els.selectGdriveFile.addEventListener('change', () => {
+      const fileId = els.selectGdriveFile.value;
+      if (fileId) actions.onSelectGdriveFile(fileId);
+    });
+  }
+  if (els.btnGdriveRefresh) {
+    els.btnGdriveRefresh.addEventListener('click', () => actions.onRefreshGdrive());
+  }
+  const triggerGdriveRefLoad = () => {
+    const ref = els.inputGdriveRef?.value?.trim();
+    if (ref) actions.onLoadGdriveRef(ref);
+  };
+  if (els.btnGdriveLoad) {
+    els.btnGdriveLoad.addEventListener('click', triggerGdriveRefLoad);
+  }
+  if (els.inputGdriveRef) {
+    els.inputGdriveRef.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        triggerGdriveRefLoad();
+      }
+    });
+  }
   els.sampleBtns.forEach((btn) => {
     btn.addEventListener('click', () => actions.onLoadSample(btn.dataset.sample));
   });
@@ -341,6 +375,7 @@ export function bindStudioControls(els, state, actions) {
   };
   bindButtonGroup(els.presetCards, 'preset', state, 'presetId', onStageConfigChange);
   bindButtonGroup(els.qualityBtns, 'quality', state, 'quality', onStageConfigChange);
+  bindButtonGroup(els.engineBtns, 'engine', state, 'exportEngine', () => {});
   bindSelect(els.selectDuration, state, 'durationSec', { numeric: true, onChange: actions.updateTransportUi });
   bindSelect(els.selectFps, state, 'fps', { numeric: true, onChange: actions.updateStageLayout });
 
