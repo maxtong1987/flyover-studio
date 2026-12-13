@@ -29,9 +29,7 @@ window.runFlyoverRender = async function runFlyoverRender({
 
   const settings = {
     ...buildRenderSettings(state),
-    // Cold headless browser profile starts with an empty tile cache; allow extra time when tiles are still in-flight.
-    prewarmTileWaitMs: 1500,
-    exportTileWaitMs: 450
+    exportEngine: 'ffmpeg'
   };
   const timeline = buildFlyoverTimeline(activity, {
     trimStart: state.trimStart,

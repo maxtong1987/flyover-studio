@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FfmpegEncodeManager, sanitizeFilename } from './lib/encoder.mjs';
+import { DEFAULT_GDRIVE_FOLDER_ID, createGdriveClient } from './lib/gdrive.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -197,7 +198,7 @@ async function serveMp4Download(req, res, url, encoderManager) {
   fs.createReadStream(job.outputPath).pipe(res);
 }
 
-export function createAppServer() {
+export function createAppServer({ gdriveClient = createGdriveClient() } = {}) {
   const encoderManager = new FfmpegEncodeManager();
 
   const server = http.createServer(async (req, res) => {
@@ -206,7 +207,28 @@ export function createAppServer() {
       const { pathname } = url;
 
       if (req.method === 'GET' && pathname === '/api/health') {
-        sendJson(res, 200, { ok: true, encoder: encoderManager.encoderName });
+        sendJson(res, 200, {
+          ok: true,
+          encoder: encoderManager.encoderName,
+          hardwareAccelerated: encoderManager.isHardwareAccelerated,
+          defaultGdriveFolderId: DEFAULT_GDRIVE_FOLDER_ID
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/gdrive/files') {
+        const folderRef = url.searchParams.get('folder') || DEFAULT_GDRIVE_FOLDER_ID;
+        const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+        const listing = await gdriveClient.listFolder(folderRef, { refresh });
+        sendJson(res, 200, { ok: true, ...listing });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/gdrive/file') {
+        const ref = url.searchParams.get('ref') || DEFAULT_GDRIVE_FOLDER_ID;
+        const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+        const loaded = await gdriveClient.loadRef(ref, { refresh });
+        sendJson(res, 200, { ok: true, ...loaded });
         return;
       }
 
@@ -265,6 +287,7 @@ export function createAppServer() {
   });
 
   server.encoderManager = encoderManager;
+  server.gdriveClient = gdriveClient;
   return server;
 }
 
@@ -272,8 +295,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const server = createAppServer();
   server.listen(PORT, HOST, () => {
     const displayHost = HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST;
+    const accelTag = server.encoderManager.isHardwareAccelerated ? 'GPU' : 'CPU';
     console.log(
-      `Flyover Studio listening at http://${displayHost}:${PORT} (encoder: ${server.encoderManager.encoderName})`
+      `Flyover Studio listening at http://${displayHost}:${PORT} (encoder: ${server.encoderManager.encoderName} · ${accelTag})`
     );
   });
 

@@ -5,6 +5,102 @@ const CANVAS_POOL_SIZE = 8;
 const UPLOAD_BATCH_SIZE = 24;
 const MAX_INFLIGHT_BATCHES = 2;
 
+const AAC_SAMPLE_RATE = 44100;
+const AAC_CHANNELS = 2;
+const AAC_SAMPLES_PER_FRAME = 1024;
+
+// Canonical ISO/IEC 14496-3 silent stereo 44.1 kHz AAC-LC raw frame (CPE zero-energy + END)
+export const SILENT_AAC_STEREO_44100_FRAME = new Uint8Array([0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c]);
+// AudioSpecificConfig: objectType=2 (AAC-LC), freqIdx=4 (44100 Hz), channelConfig=2 (stereo)
+export const AAC_STEREO_44100_DESC = new Uint8Array([0x12, 0x10]);
+
+export function computeWebCodecsBitrate(width, height, fps) {
+  const refPixelsPerSec = 1080 * 1920 * 30;
+  const pixelsPerSec = Math.max(1, width * height * fps);
+  const scaled = Math.round((pixelsPerSec / refPixelsPerSec) * 12_000_000);
+  return Math.max(6_000_000, Math.min(18_000_000, scaled));
+}
+
+export function getWebCodecsCodecCandidates(width, height, fps) {
+  const highThroughput = width * height * fps > 1080 * 1920 * 35;
+  return highThroughput
+    ? ['avc1.4D402A', 'avc1.64002A', 'avc1.4D4029', 'avc1.640028', 'avc1.42E028']
+    : ['avc1.4D4029', 'avc1.4D402A', 'avc1.640028', 'avc1.42E028', 'avc1.42E01F'];
+}
+
+/**
+ * Muxes a valid 44.1 kHz stereo AAC-LC silent audio track into an mp4-muxer instance
+ * so exported MP4s satisfy Instagram Reels / Stories audio-track expectations.
+ */
+export function muxSilentStereoAac(muxer, durationSec) {
+  const totalSamples = Math.max(AAC_SAMPLES_PER_FRAME, Math.ceil(Math.max(0.1, durationSec) * AAC_SAMPLE_RATE));
+  const totalAudioFrames = Math.ceil(totalSamples / AAC_SAMPLES_PER_FRAME);
+  const firstMeta = {
+    decoderConfig: {
+      codec: 'mp4a.40.2',
+      numberOfChannels: AAC_CHANNELS,
+      sampleRate: AAC_SAMPLE_RATE,
+      description: AAC_STEREO_44100_DESC
+    }
+  };
+
+  for (let k = 0; k < totalAudioFrames; k += 1) {
+    const timestampUs = Math.round((k * AAC_SAMPLES_PER_FRAME * 1_000_000) / AAC_SAMPLE_RATE);
+    const nextTimestampUs = Math.round(((k + 1) * AAC_SAMPLES_PER_FRAME * 1_000_000) / AAC_SAMPLE_RATE);
+    const durationUs = Math.max(1, nextTimestampUs - timestampUs);
+    const meta = k === 0 ? firstMeta : undefined;
+
+    if (typeof muxer.addAudioChunkRaw === 'function') {
+      muxer.addAudioChunkRaw(SILENT_AAC_STEREO_44100_FRAME, 'key', timestampUs, durationUs, meta);
+    } else if (typeof globalThis.EncodedAudioChunk !== 'undefined') {
+      const chunk = new globalThis.EncodedAudioChunk({
+        type: 'key',
+        timestamp: timestampUs,
+        duration: durationUs,
+        data: SILENT_AAC_STEREO_44100_FRAME
+      });
+      muxer.addAudioChunk(chunk, meta);
+    }
+  }
+  return totalAudioFrames;
+}
+
+async function resolveWebCodecsVideoConfig({ width, height, fps }) {
+  if (typeof window === 'undefined' || typeof window.VideoEncoder === 'undefined' || typeof window.VideoFrame === 'undefined') {
+    return null;
+  }
+  const bitrate = computeWebCodecsBitrate(width, height, fps);
+  const candidates = getWebCodecsCodecCandidates(width, height, fps);
+  const accelModes = ['prefer-hardware', 'no-preference'];
+
+  for (const hardwareAcceleration of accelModes) {
+    for (const codec of candidates) {
+      const cfg = {
+        codec,
+        width,
+        height,
+        bitrate,
+        framerate: fps,
+        hardwareAcceleration,
+        avc: { format: 'avc' }
+      };
+      try {
+        const support = await window.VideoEncoder.isConfigSupported(cfg);
+        if (support?.supported) {
+          return {
+            config: support.config || cfg,
+            codec,
+            hardwarePreferred: hardwareAcceleration === 'prefer-hardware'
+          };
+        }
+      } catch {
+        // Try next codec candidate
+      }
+    }
+  }
+  return null;
+}
+
 function throwIfAborted(abortSignal) {
   if (abortSignal?.aborted) {
     throw new DOMException('Export canceled', 'AbortError');
@@ -97,11 +193,12 @@ async function compositeExportFrame({
   settings,
   mapScene,
   evaluateFrameFn,
-  renderHudFn
+  renderHudFn,
+  abortSignal
 }) {
   const progress = totalFrames > 1 ? frameIdx / (totalFrames - 1) : 1;
   const frameState = evaluateFrameFn(timeline, progress, settings);
-  await mapScene.renderExportFrame(frameState, timeline, settings);
+  await mapScene.renderExportFrame(frameState, timeline, settings, abortSignal);
   const motionFlow = mapScene.computeCameraMotionFlow(timeline, progress, settings, evaluateFrameFn);
 
   slot.ctx.clearRect(0, 0, width, height);
@@ -128,7 +225,7 @@ async function maybeReportProgress(frameIdx, totalFrames, renderStartMs, verb, o
   const etaSec = Math.max(0, Math.ceil((totalFrames - (frameIdx + 1)) / Math.max(1, rate)));
   onProgress({
     phase: 'rendering',
-    percent: 12 + ((frameIdx + 1) / totalFrames) * 83,
+    percent: 18 + ((frameIdx + 1) / totalFrames) * 77,
     message: `${verb} frame ${frameIdx + 1} / ${totalFrames} (${curFps} fps · ~${etaSec}s left)…`
   });
   await new Promise((r) => setTimeout(r, 0));
@@ -204,10 +301,12 @@ async function exportViaWebCodecs({
   evaluateFrameFn,
   renderHudFn,
   onProgress,
-  abortSignal
+  abortSignal,
+  resolvedConfig = null
 }) {
-  if (typeof window.VideoEncoder === 'undefined' || typeof window.VideoFrame === 'undefined') {
-    throw new Error('Neither backend FFmpeg encoder nor browser WebCodecs API is available.');
+  const videoSetup = resolvedConfig || (await resolveWebCodecsVideoConfig({ width, height, fps }));
+  if (!videoSetup) {
+    throw new Error('Browser WebCodecs H.264 GPU encoding is not supported at this resolution.');
   }
 
   const { Muxer, ArrayBufferTarget } = await import(
@@ -218,6 +317,7 @@ async function exportViaWebCodecs({
   const muxer = new Muxer({
     target,
     video: { codec: 'avc', width, height },
+    audio: { codec: 'aac', numberOfChannels: AAC_CHANNELS, sampleRate: AAC_SAMPLE_RATE },
     fastStart: 'in-memory',
     firstTimestampBehavior: 'offset'
   });
@@ -230,68 +330,58 @@ async function exportViaWebCodecs({
     }
   });
 
-  const codecCandidates = ['avc1.4D4029', 'avc1.42E01F', 'avc1.640028'];
-  let chosenCodec = null;
-  for (const codec of codecCandidates) {
-    const support = await window.VideoEncoder.isConfigSupported({
-      codec,
-      width,
-      height,
-      bitrate: 8_000_000,
-      framerate: fps
-    });
-    if (support?.supported) {
-      chosenCodec = codec;
-      break;
-    }
-  }
-  if (!chosenCodec) {
-    throw new Error('Browser WebCodecs does not support H.264 AVC encoding at this resolution.');
-  }
-
-  encoder.configure({ codec: chosenCodec, width, height, bitrate: 8_000_000, framerate: fps });
+  encoder.configure(videoSetup.config);
 
   const slot = createCanvasSlot(width, height);
   const frameDurationUs = Math.round(1_000_000 / fps);
   const renderStartMs = performance.now();
+  const verb = videoSetup.hardwarePreferred ? 'GPU encoding' : 'WebCodecs encoding';
 
-  for (let i = 0; i < totalFrames; i += 1) {
-    if (abortSignal?.aborted) {
-      encoder.close();
-      throw new DOMException('Export canceled', 'AbortError');
+  try {
+    for (let i = 0; i < totalFrames; i += 1) {
+      throwIfAborted(abortSignal);
+      if (encodeError) throw encodeError;
+
+      await compositeExportFrame({
+        slot,
+        frameIdx: i,
+        totalFrames,
+        width,
+        height,
+        timeline,
+        settings,
+        mapScene,
+        evaluateFrameFn,
+        renderHudFn,
+        abortSignal
+      });
+
+      const vf = new window.VideoFrame(slot.canvas, {
+        timestamp: Math.round((i * 1_000_000) / fps),
+        duration: frameDurationUs
+      });
+      encoder.encode(vf, { keyFrame: i % (fps * 2) === 0 });
+      vf.close();
+
+      while (encoder.encodeQueueSize > 8) {
+        throwIfAborted(abortSignal);
+        if (encodeError) throw encodeError;
+        await new Promise((r) => setTimeout(r, 2));
+      }
+
+      await maybeReportProgress(i, totalFrames, renderStartMs, verb, onProgress);
     }
+
+    onProgress({ phase: 'finalizing', percent: 96, message: 'Muxing silent stereo AAC & finalizing MP4 (+faststart)…' });
+    await encoder.flush();
     if (encodeError) throw encodeError;
-
-    await compositeExportFrame({
-      slot,
-      frameIdx: i,
-      totalFrames,
-      width,
-      height,
-      timeline,
-      settings,
-      mapScene,
-      evaluateFrameFn,
-      renderHudFn
-    });
-
-    const vf = new window.VideoFrame(slot.canvas, {
-      timestamp: i * frameDurationUs,
-      duration: frameDurationUs
-    });
-    encoder.encode(vf, { keyFrame: i % (fps * 2) === 0 });
-    vf.close();
-
-    while (encoder.encodeQueueSize > 8) {
-      await new Promise((r) => setTimeout(r, 4));
+  } finally {
+    if (encoder.state !== 'closed') {
+      encoder.close();
     }
-
-    await maybeReportProgress(i, totalFrames, renderStartMs, 'Encoding', onProgress);
   }
 
-  onProgress({ phase: 'finalizing', percent: 96, message: 'Finalizing MP4 container…' });
-  await encoder.flush();
-  encoder.close();
+  muxSilentStereoAac(muxer, durationSec);
   muxer.finalize();
 
   const blob = new Blob([target.buffer], { type: 'video/mp4' });
@@ -308,8 +398,8 @@ async function exportViaWebCodecs({
     durationSec,
     frameCount: totalFrames,
     sizeBytes: blob.size,
-    encoder: chosenCodec,
-    engine: 'webcodecs-mp4'
+    encoder: videoSetup.codec,
+    engine: videoSetup.hardwarePreferred ? 'webcodecs-gpu' : 'webcodecs-mp4'
   };
 }
 
@@ -368,7 +458,8 @@ async function exportViaServerFfmpeg({
         settings,
         mapScene,
         evaluateFrameFn,
-        renderHudFn
+        renderHudFn,
+        abortSignal
       });
 
       const jpegPromise = encodeCanvasToJpegBytes(slot.canvas, JPEG_QUALITY);
@@ -457,7 +548,7 @@ export async function exportInstagramVideo({
       (frac) => {
         onProgress({
           phase: 'prewarm',
-          percent: Math.round(frac * 12),
+          percent: Math.round(frac * 18),
           message: `Pre-loading 3D map tiles (${Math.round(frac * 100)}%)…`
         });
       },
@@ -479,6 +570,19 @@ export async function exportInstagramVideo({
       onProgress,
       abortSignal
     };
+
+    const preferredEngine = settings.exportEngine || 'webcodecs';
+    if (preferredEngine === 'webcodecs') {
+      const webCodecsConfig = await resolveWebCodecsVideoConfig({ width, height, fps });
+      if (webCodecsConfig) {
+        return await exportViaWebCodecs({ ...commonArgs, resolvedConfig: webCodecsConfig });
+      }
+      const health = await checkServerEncoder();
+      if (health) {
+        return await exportViaServerFfmpeg(commonArgs);
+      }
+      throw new Error('Neither browser WebCodecs H.264 nor backend FFmpeg encoder is available.');
+    }
 
     const health = await checkServerEncoder();
     return health ? await exportViaServerFfmpeg(commonArgs) : await exportViaWebCodecs(commonArgs);

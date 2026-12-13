@@ -66,10 +66,32 @@
             </div>
           </label>
 
+          <div class="gdrive-panel" id="gdrive-panel">
+            <div class="gdrive-header">
+              <span id="gdrive-folder-label" class="mini-label gdrive-title">Google Drive — My exercise</span>
+              <button type="button" id="btn-gdrive-refresh" class="btn-mini" title="Refresh Google Drive folder">
+                Refresh
+              </button>
+            </div>
+            <select id="select-gdrive-file" aria-label="Select TCX file from Google Drive">
+              <option value="">Loading latest from Google Drive…</option>
+            </select>
+            <div class="gdrive-url-row">
+              <input
+                id="input-gdrive-ref"
+                type="text"
+                placeholder="Paste Google Drive file/folder link or ID…"
+                aria-label="Google Drive file or folder URL or ID"
+              />
+              <button type="button" id="btn-gdrive-load" class="btn-mini">Load</button>
+            </div>
+            <div id="gdrive-status" class="gdrive-status hidden" aria-live="polite"></div>
+          </div>
+
           <div class="sample-strip">
             <span class="mini-label">Try sample routes:</span>
             <div class="sample-pills">
-              <button type="button" class="sample-btn active" data-sample="samples/marin-headlands-trail-run.tcx">
+              <button type="button" class="sample-btn" data-sample="samples/marin-headlands-trail-run.tcx">
                 Marin Headlands Run
               </button>
               <button type="button" class="sample-btn" data-sample="samples/alpe-dhuez-climb.tcx">
@@ -241,8 +263,8 @@
           <div class="field-group">
             <label for="select-color-mode">Route Line Coloring</label>
             <select id="select-color-mode">
+              <option value="pace" selected>Speed / Pace Heatmap</option>
               <option value="orange">Blaze Orange (#FC4C02)</option>
-              <option value="pace">Speed / Pace Heatmap</option>
               <option value="elevation">Elevation Heatmap</option>
               <option value="hr">Heart Rate Heatmap</option>
               <option value="cyan">Neon Cyan (#00F0FF)</option>
@@ -487,6 +509,14 @@
             </div>
           </div>
 
+          <div class="field-group">
+            <label>Export Engine</label>
+            <div class="segmented-control" id="engine-segmented">
+              <button type="button" class="seg-btn active" data-engine="webcodecs">Direct GPU (WebCodecs)</button>
+              <button type="button" class="seg-btn" data-engine="ffmpeg">Server FFmpeg</button>
+            </div>
+          </div>
+
           <div class="field-row">
             <div class="field-group">
               <label for="select-duration">Video Length</label>
@@ -541,7 +571,7 @@
       </div>
 
       <div id="modal-specs" class="modal-specs">
-        <span>MP4 (H.264 yuv420p)</span>
+        <span id="modal-engine">MP4 (H.264 + AAC)</span>
         <span>•</span>
         <span id="modal-res">1080×1920</span>
         <span>•</span>

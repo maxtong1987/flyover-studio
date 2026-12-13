@@ -1,4 +1,24 @@
-import { clamp } from './flyover-math.mjs';
+import { ACT_TIMING, clamp } from './flyover-math.mjs';
+
+const DEFAULT_PREWARM_TILE_WAIT_MS = 4500;
+const DEFAULT_EXPORT_TILE_WAIT_MS = 3500;
+const MAX_TILE_SETTLE_PASSES = 2;
+
+/**
+ * Builds dense videoProgress waypoints across Intro, Act 2 Flyover (scaled to route length),
+ * and Act 3 Finale pullback so every camera frustum and zoom level is preloaded before export.
+ */
+export function buildPrewarmWaypoints(timeline) {
+  const intro = [0.0, 0.03, 0.06, 0.09, 0.115];
+  const distM = Number(timeline?.totalDistanceM || 5000);
+  const act2Steps = clamp(Math.ceil(distM / 700), 14, 48);
+  const act2 = [];
+  for (let i = 0; i <= act2Steps; i += 1) {
+    act2.push(ACT_TIMING.INTRO_END + (i / act2Steps) * ACT_TIMING.FLYOVER_SPAN);
+  }
+  const finale = [0.875, 0.9, 0.925, 0.95, 0.975, 1.0];
+  return [...intro, ...act2, ...finale];
+}
 
 const BASEMAP_CATALOG = Object.freeze({
   dark: {
@@ -263,8 +283,8 @@ export class FlyoverMapScene {
       pitch: 54,
       bearing: 0,
       maxPitch: 60,
-      maxTileCacheSize: 600,
-      maxTileCacheZoomLevels: 6,
+      maxTileCacheSize: 2400,
+      maxTileCacheZoomLevels: 10,
       pixelRatio: 1,
       interactive: false,
       attributionControl: false,
@@ -437,7 +457,13 @@ export class FlyoverMapScene {
       this.demProvider === 'none' ||
       !this.map.getSource('terrain-dem') ||
       this.map.isSourceLoaded('terrain-dem');
-    return Boolean(basemapReady && demReady);
+    const labelsVisible =
+      this.showLabels &&
+      this.mapStyle === 'satellite' &&
+      !this.useBasemapFallback &&
+      Boolean(this.map.getSource('basemap-labels'));
+    const labelsReady = !labelsVisible || this.map.isSourceLoaded('basemap-labels');
+    return Boolean(basemapReady && demReady && labelsReady);
   }
 
   _flushMapRenderSync() {
@@ -473,27 +499,70 @@ export class FlyoverMapScene {
     });
   }
 
-  _waitForPrimarySources(timeoutMs = 25) {
+  _waitForPrimarySources(timeoutMs = 2500, abortSignal = null) {
     if (this.isPrimaryTerrainAndBasemapLoaded()) return Promise.resolve();
-    return new Promise((resolve) => {
+    if (abortSignal?.aborted) {
+      return Promise.reject(new DOMException('Export canceled', 'AbortError'));
+    }
+    return new Promise((resolve, reject) => {
       let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.map.off('sourcedata', onSourceData);
+        this.map.off('idle', onIdle);
+        abortSignal?.removeEventListener('abort', onAbort);
+      };
       const done = () => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        this.map.off('sourcedata', onSourceData);
-        this.map.off('idle', done);
+        cleanup();
         resolve();
       };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new DOMException('Export canceled', 'AbortError'));
+      };
+      const onIdle = () => done();
       const onSourceData = (e) => {
-        if ((e.sourceId === 'basemap' || e.sourceId === 'terrain-dem') && this.isPrimaryTerrainAndBasemapLoaded()) {
+        if (
+          (e.sourceId === 'basemap' || e.sourceId === 'terrain-dem' || e.sourceId === 'basemap-labels') &&
+          this.isPrimaryTerrainAndBasemapLoaded()
+        ) {
           done();
         }
       };
       const timer = setTimeout(done, timeoutMs);
       this.map.on('sourcedata', onSourceData);
-      this.map.once('idle', done);
+      this.map.once('idle', onIdle);
+      abortSignal?.addEventListener('abort', onAbort, { once: true });
     });
+  }
+
+  async _flushAndWaitForTiles(timeoutMs, abortSignal = null) {
+    const deadline = performance.now() + timeoutMs;
+    for (let pass = 0; pass < MAX_TILE_SETTLE_PASSES; pass += 1) {
+      if (abortSignal?.aborted) {
+        throw new DOMException('Export canceled', 'AbortError');
+      }
+      const synced = this._flushMapRenderSync();
+      if (!synced) {
+        await this._waitForSingleRender(35);
+      }
+      if (this.isPrimaryTerrainAndBasemapLoaded()) {
+        return;
+      }
+      const remainingMs = Math.max(50, Math.round(deadline - performance.now()));
+      await this._waitForPrimarySources(remainingMs, abortSignal);
+      const reSynced = this._flushMapRenderSync();
+      if (!reSynced) {
+        await this._waitForSingleRender(25);
+      }
+      if (this.isPrimaryTerrainAndBasemapLoaded() || performance.now() >= deadline) {
+        return;
+      }
+    }
   }
 
   projectRawLngLat(lon, lat) {
@@ -562,45 +631,53 @@ export class FlyoverMapScene {
   }
 
   /**
-   * Renders one deterministic export frame immediately, bypassing 60Hz VSync when possible.
+   * Renders one deterministic export frame immediately, bypassing 60Hz VSync when possible
+   * and waiting for any in-flight basemap or terrain DEM tiles so no blank tile blocks appear.
    */
-  async renderExportFrame(frameState, timeline, settings) {
+  async renderExportFrame(frameState, timeline, settings, abortSignal = null) {
     await this.waitUntilLoaded();
     this.applyFrame(frameState, timeline, settings);
-    const synced = this._flushMapRenderSync();
-    if (!synced) {
-      await this._waitForSingleRender(35);
-    }
-    if (!this.isPrimaryTerrainAndBasemapLoaded()) {
-      const waitMs = Math.max(25, Number(settings?.exportTileWaitMs || 25));
-      await this._waitForPrimarySources(waitMs);
-      const reSynced = this._flushMapRenderSync();
-      if (!reSynced) {
-        await this._waitForSingleRender(20);
-      }
-    }
+    const waitMs = Math.max(250, Number(settings?.exportTileWaitMs || DEFAULT_EXPORT_TILE_WAIT_MS));
+    await this._flushAndWaitForTiles(waitMs, abortSignal);
   }
 
   /**
-   * Visits overview + evenly spaced viewpoints along the route before export starts
-   * so MapLibre downloads and caches terrain DEM and imagery tiles ahead of time.
+   * Visits a coarse parent-tile anchor plus dense viewpoints across Intro, Flyover, and Finale
+   * before export starts so MapLibre caches all basemap, label, and 3D terrain DEM tiles.
    */
   async prewarmRouteTiles(timeline, settings, evaluateFrameFn, onProgress = () => {}, abortSignal = null) {
     await this.waitUntilLoaded();
-    const prewarmWaitMs = Math.max(260, Number(settings?.prewarmTileWaitMs || 260));
-    const waypoints = [0.0, 0.11, 0.22, 0.33, 0.44, 0.55, 0.66, 0.77, 0.88, 1.0];
+    const prewarmWaitMs = Math.max(500, Number(settings?.prewarmTileWaitMs || DEFAULT_PREWARM_TILE_WAIT_MS));
+    const waypoints = buildPrewarmWaypoints(timeline);
+    const totalSteps = waypoints.length + 1;
+
+    // Step 0: Preload coarse parent tiles covering the entire route + wide corners
+    // so zoomed/tilted angles always have lower-zoom fallback tiles cached.
+    if (abortSignal?.aborted) {
+      throw new DOMException('Export canceled', 'AbortError');
+    }
+    const introState = evaluateFrameFn(timeline, 0, settings);
+    const anchorState = {
+      ...introState,
+      camera: {
+        center: introState.camera.center,
+        zoom: Math.max(5, introState.camera.zoom - 1.25),
+        pitch: 0,
+        bearing: 0
+      }
+    };
+    this.applyFrame(anchorState, timeline, settings);
+    await this._flushAndWaitForTiles(prewarmWaitMs, abortSignal);
+    onProgress(1 / totalSteps);
+
     for (let i = 0; i < waypoints.length; i += 1) {
       if (abortSignal?.aborted) {
         throw new DOMException('Export canceled', 'AbortError');
       }
       const state = evaluateFrameFn(timeline, waypoints[i], settings);
       this.applyFrame(state, timeline, settings);
-      this._flushMapRenderSync();
-      if (!this.isPrimaryTerrainAndBasemapLoaded()) {
-        await this._waitForPrimarySources(prewarmWaitMs);
-        this._flushMapRenderSync();
-      }
-      onProgress((i + 1) / waypoints.length);
+      await this._flushAndWaitForTiles(prewarmWaitMs, abortSignal);
+      onProgress((i + 2) / totalSteps);
     }
   }
 

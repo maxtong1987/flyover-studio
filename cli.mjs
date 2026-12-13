@@ -10,8 +10,10 @@ import {
   buildTemplateConfig,
   formatCliHelp,
   loadAndResolveCliJob,
+  resolveDefaultOutputPath,
   resolvePlaywrightBrowsersPath
 } from './lib/cli-config.mjs';
+import { createGdriveClient } from './lib/gdrive.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -227,11 +229,22 @@ export async function runCli(argv = process.argv.slice(2)) {
   };
 
   let xmlText;
-  try {
-    xmlText = await fs.readFile(job.inputPath, 'utf8');
-  } catch (err) {
-    throw new Error(`Could not read input file "${job.inputPath}": ${err.message}`);
+  let fileName;
+  if (job.gdriveRef) {
+    log(`  Fetching activity from Google Drive (${job.gdriveRef})…`);
+    const gdrive = createGdriveClient();
+    const loaded = await gdrive.loadRef(job.gdriveRef);
+    xmlText = loaded.xml;
+    fileName = loaded.name;
+  } else {
+    try {
+      xmlText = await fs.readFile(job.inputPath, 'utf8');
+      fileName = path.basename(job.inputPath);
+    } catch (err) {
+      throw new Error(`Could not read input file "${job.inputPath}": ${err.message}`);
+    }
   }
+  const outputPath = job.outputPath || resolveDefaultOutputPath(fileName, job.state.presetId);
 
   const playwright = await importPlaywright();
   const { server, baseUrl, cleanup } = await startEphemeralServer();
@@ -244,13 +257,12 @@ export async function runCli(argv = process.argv.slice(2)) {
   process.once('SIGTERM', onSignal);
 
   try {
-    const fileName = path.basename(job.inputPath);
     const { presetId, quality, durationSec, fps, colorMode, mapStyle } = job.state;
     const { width: stageWidth, height: stageHeight } = getTargetDimensions(job.state);
 
     log(`Flyover Studio CLI — ${fileName}`);
     log(`  Preset: ${presetId} (${quality}) · ${durationSec}s @ ${fps}fps · Style: ${mapStyle} · Color: ${colorMode}`);
-    log(`  Encoder: ${server.encoderManager.encoderName} · Output: ${job.outputPath}`);
+    log(`  Encoder: ${server.encoderManager.encoderName} · Output: ${outputPath}`);
 
     const result = await renderWithWebglFallback({
       playwright,
@@ -268,11 +280,11 @@ export async function runCli(argv = process.argv.slice(2)) {
       throw new Error('Encoded MP4 file not found on backend encoder.');
     }
 
-    await fs.mkdir(path.dirname(job.outputPath), { recursive: true });
-    await fs.copyFile(encodedJob.outputPath, job.outputPath);
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    await fs.copyFile(encodedJob.outputPath, outputPath);
 
     process.stdout.write(
-      `Saved ${job.outputPath} (${result.width}×${result.height}, ${result.fps}fps, ${result.durationSec}s, ${formatBytes(result.sizeBytes)})\n`
+      `Saved ${outputPath} (${result.width}×${result.height}, ${result.fps}fps, ${result.durationSec}s, ${formatBytes(result.sizeBytes)})\n`
     );
     return 0;
   } finally {

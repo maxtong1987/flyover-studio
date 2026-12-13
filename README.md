@@ -4,17 +4,17 @@ A web application and headless CLI that turns Garmin `.tcx` (and `.gpx`) activit
 
 ## Features
 
-- **TCX / GPX Import & Built-in Samples**: Drag-and-drop `.tcx` files or load included sample activities (Marin Headlands trail run, Alpe d'Huez climb, Central Park tempo).
-- **Interactive 3D Terrain & Map Styles**: MapLibre GL JS 3D terrain with Satellite, Dark, Topo, and Light basemaps, configurable terrain exaggeration, and optional place/road labels.
+- **TCX / GPX Import, Google Drive & Samples**: Drag-and-drop `.tcx`/`.gpx` files, browse or paste Google Drive file/folder links (auto-loading the latest TCX from your configured Drive folder by default), or load built-in sample routes.
+- **Interactive 3D Terrain & Map Styles**: MapLibre GL JS 3D terrain with Satellite, Dark, Topo, and Light basemaps, coarse-to-fine tile preloading for glitch-free exports, configurable terrain exaggeration, and optional place/road labels.
 - **MapDirector-Style Route Visuals**:
   - Continuous glowing head-to-tail comet track fade without dark edge artifacts.
-  - Glow, hot filament, athlete beacon, and HUD charts dynamically match the chosen route color (solid themes or Pace / Elevation / Heart Rate heatmaps).
+  - Glow, hot filament, athlete beacon, and HUD charts dynamically match the chosen route color (Speed / Pace heatmap by default, plus Elevation / Heart Rate heatmaps and solid themes).
   - Pace-matched track head speed (`Match Activity Pace` default or `Constant Speed`), configurable track smoothing, and camera motion blur.
   - Configurable split labels (`km` / `mi`, interval, unit text toggle, label size, lead-ahead reveal timing, and smooth fade-in duration).
 - **Broadcast Telemetry HUD**: Activity header, live distance/elevation/pace/HR/power cards, and optional Elevation, Speed/Pace, and Heart Rate profile charts.
-- **Instagram MP4 Export**:
+- **GPU-Accelerated Instagram MP4 Export**:
   - Presets for `9:16` Reels/Stories (`1080×1920`), `4:5` Feed Portrait (`1080×1350`), `1:1` Square (`1080×1080`), and `16:9` Landscape (`1920×1080`), plus a `Fast HD` 720p tier.
-  - Pipelined server-side FFmpeg encoding (`libx264` `yuv420p` BT.709 + silent stereo AAC + `faststart`) with HTTP Range preview/download and browser WebCodecs fallback.
+  - **Direct GPU (WebCodecs)** MP4 export with muxed 44.1 kHz silent stereo AAC (`+faststart`), plus **Server FFmpeg** encoding with automatic GPU hardware detection (`h264_nvenc`, `h264_videotoolbox`, `h264_vaapi`, `h264_qsv`) and `libx264` CPU fallback.
 - **Headless CLI (`cli.mjs`) & Container (`Dockerfile`)**: Render `.tcx + config.json → .mp4` from the terminal or inside Podman/Docker using the exact same rendering pipeline.
 
 ## Requirements
@@ -112,10 +112,11 @@ npm test
 
 ## Project Structure
 
-- `server.mjs` — Zero-dependency HTTP server for static assets and `/api/encode/*` MP4 streaming endpoints.
-- `cli.mjs` & `lib/cli-config.mjs` — Headless CLI runner, config loader, and flag validator.
+- `server.mjs` — Zero-dependency HTTP server for static assets, `/api/gdrive/*`, and `/api/encode/*` MP4 streaming endpoints.
+- `lib/gdrive.mjs` — Google Drive URL/ID parser, newest-first TCX loader, and local mirror cache helper.
+- `cli.mjs` & `lib/cli-config.mjs` — Headless CLI runner, config loader, and flag validator (supports local files and `--gdrive` URLs/IDs).
 - `Dockerfile`, `compose.yaml`, & `.dockerignore` — Multi-target container setup (`web` lightweight Node + FFmpeg image, `cli` Playwright Chromium + FFmpeg image).
-- `lib/encoder.mjs` — FFmpeg H.264/AAC encode job manager and binary frame-batch unpacking.
+- `lib/encoder.mjs` — FFmpeg H.264/AAC encode job manager with GPU hardware encoder probing (`h264_nvenc` / `videotoolbox` / `vaapi` / `qsv` / `libx264`).
 - `public/render.html` & `public/js/headless-runner.mjs` — Minimal headless rendering entrypoint driving the shared web pipeline.
 - `public/js/tcx-parser.mjs` — Namespace-agnostic TCX/GPX XML parser.
 - `public/js/flyover-math.mjs` — Arc-length resampling, track smoothing, 3-act camera choreography, and telemetry formatters.
