@@ -1308,26 +1308,30 @@ test('finale summary card omits the TCX filename/title header and renders summar
 });
 
 test('gdrive client parses URLs/IDs, sorts newest TCX first, and powers /api/gdrive/* and CLI flags', async () => {
+  const TEST_FOLDER_ID = '1ExampleFolderId00000000000000001';
+  const TEST_FILE_ID = '1ExampleFileId0000000000000000002';
+
   // 1. URL / URI / ID parsing
-  assert.deepEqual(parseDriveRef(''), {
+  assert.throws(() => parseDriveRef('', { defaultFolderId: '' }), /No default Google Drive folder configured/);
+  assert.deepEqual(parseDriveRef('', { defaultFolderId: TEST_FOLDER_ID }), {
     kind: 'folder',
-    id: DEFAULT_GDRIVE_FOLDER_ID,
+    id: TEST_FOLDER_ID,
     isDefault: true
   });
   assert.deepEqual(
-    parseDriveRef('https://drive.google.com/drive/folders/1U8_36bKip22-BEkAi44ZKgDj12EtjAah?usp=sharing'),
-    { kind: 'folder', id: '1U8_36bKip22-BEkAi44ZKgDj12EtjAah', isDefault: false }
+    parseDriveRef(`https://drive.google.com/drive/folders/${TEST_FOLDER_ID}?usp=sharing`),
+    { kind: 'folder', id: TEST_FOLDER_ID, isDefault: false }
   );
   assert.deepEqual(
-    parseDriveRef('https://drive.google.com/file/d/1yV0QRvjy1utDbVgW2z4Ik5XKoU_ujMec/view?usp=sharing'),
-    { kind: 'file', id: '1yV0QRvjy1utDbVgW2z4Ik5XKoU_ujMec', isDefault: false }
+    parseDriveRef(`https://drive.google.com/file/d/${TEST_FILE_ID}/view?usp=sharing`),
+    { kind: 'file', id: TEST_FILE_ID, isDefault: false }
   );
-  assert.deepEqual(parseDriveRef('1yV0QRvjy1utDbVgW2z4Ik5XKoU_ujMec'), {
+  assert.deepEqual(parseDriveRef(TEST_FILE_ID), {
     kind: 'unknown',
-    id: '1yV0QRvjy1utDbVgW2z4Ik5XKoU_ujMec',
+    id: TEST_FILE_ID,
     isDefault: false
   });
-  assert.equal(isExplicitDriveInput('https://drive.google.com/file/d/1yV0QRvjy1utDbVgW2z4Ik5XKoU_ujMec/view'), true);
+  assert.equal(isExplicitDriveInput(`https://drive.google.com/file/d/${TEST_FILE_ID}/view`), true);
   assert.equal(isExplicitDriveInput('gdrive:latest'), true);
   assert.equal(isExplicitDriveInput('my-local-run.tcx'), false);
   assert.throws(() => parseDriveRef('https://example.com/file.tcx'), /Unsupported URL host/);
@@ -1348,6 +1352,7 @@ test('gdrive client parses URLs/IDs, sorts newest TCX first, and powers /api/gdr
   const sampleXml = await fs.readFile(path.join(SAMPLES_DIR, 'central-park-tempo.tcx'), 'utf8');
   const mockClient = createGdriveClient({
     cacheDir: tmpCacheDir,
+    defaultFolderId: TEST_FOLDER_ID,
     runGdrive: async (args) => {
       const cmd = `${args[0]} ${args[1]}`;
       if (cmd === 'readonly ls') {
@@ -1360,8 +1365,8 @@ test('gdrive client parses URLs/IDs, sorts newest TCX first, and powers /api/gdr
       }
       if (cmd === 'readonly info') {
         const id = args[2];
-        if (id === DEFAULT_GDRIVE_FOLDER_ID) {
-          return { stdout: JSON.stringify({ id, name: 'My exercise', mimeType: 'application/vnd.google-apps.folder' }) };
+        if (id === TEST_FOLDER_ID) {
+          return { stdout: JSON.stringify({ id, name: 'Activity folder', mimeType: 'application/vnd.google-apps.folder' }) };
         }
         return {
           stdout: JSON.stringify({
@@ -1388,12 +1393,33 @@ test('gdrive client parses URLs/IDs, sorts newest TCX first, and powers /api/gdr
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(healthRes.headers.get('x-frame-options'), 'DENY');
+    assert.equal(healthRes.headers.get('referrer-policy'), 'no-referrer');
+    const healthData = await healthRes.json();
+    assert.equal('defaultGdriveFolderId' in healthData, false);
+
+    // Cross-site POST must be blocked (CSRF protection)
+    const csrfRes = await fetch(`${baseUrl}/api/encode/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ width: 320, height: 240, fps: 30 })
+    });
+    assert.equal(csrfRes.status, 403);
+
+    // Encoded path traversal must be blocked and never expose files outside public/
+    const traversalRes = await fetch(`${baseUrl}/%2e%2e/package.json`);
+    assert.ok(traversalRes.status === 403 || traversalRes.status === 404);
+    assert.equal((await traversalRes.text()).includes('"playwright"'), false);
+
     const listRes = await fetch(`${baseUrl}/api/gdrive/files`);
     assert.equal(listRes.status, 200);
     const listData = await listRes.json();
     assert.equal(listData.ok, true);
-    assert.equal(listData.folderId, DEFAULT_GDRIVE_FOLDER_ID);
-    assert.equal(listData.folderName, 'My exercise');
+    assert.equal(listData.folderId, TEST_FOLDER_ID);
+    assert.equal(listData.folderName, 'Activity folder');
     assert.equal(listData.files[0].name, '2026-12-13 21K.tcx');
 
     const latestRes = await fetch(`${baseUrl}/api/gdrive/file`);
@@ -1408,6 +1434,7 @@ test('gdrive client parses URLs/IDs, sorts newest TCX first, and powers /api/gdr
     // Verify disk-cache fallback works when gdrive CLI has no standalone daemon credentials
     const unauthClient = createGdriveClient({
       cacheDir: tmpCacheDir,
+      defaultFolderId: TEST_FOLDER_ID,
       runGdrive: async () => {
         const err = new Error('no credentials found');
         err.stderr = "no credentials found: run 'gdrive auth login' to log in";
@@ -1415,10 +1442,10 @@ test('gdrive client parses URLs/IDs, sorts newest TCX first, and powers /api/gdr
       },
       fetchImpl: null
     });
-    const cachedListing = await unauthClient.listFolder(DEFAULT_GDRIVE_FOLDER_ID);
+    const cachedListing = await unauthClient.listFolder(TEST_FOLDER_ID);
     assert.equal(cachedListing.source, 'cache');
     assert.equal(cachedListing.files[0].id, '1newFileId00000002');
-    const cachedFile = await unauthClient.loadRef(DEFAULT_GDRIVE_FOLDER_ID);
+    const cachedFile = await unauthClient.loadRef(TEST_FOLDER_ID);
     assert.equal(cachedFile.source, 'cache');
     assert.equal(cachedFile.name, '2026-12-13 21K.tcx');
     assert.ok(cachedFile.xml.includes('<TrainingCenterDatabase'));
@@ -1435,9 +1462,9 @@ test('gdrive client parses URLs/IDs, sorts newest TCX first, and powers /api/gdr
   assert.equal(cliDefaultDrive.state.colorMode, 'pace');
 
   const cliUrlDrive = await loadAndResolveCliJob([
-    'https://drive.google.com/file/d/1yV0QRvjy1utDbVgW2z4Ik5XKoU_ujMec/view'
+    `https://drive.google.com/file/d/${TEST_FILE_ID}/view`
   ]);
-  assert.equal(cliUrlDrive.gdriveRef, 'https://drive.google.com/file/d/1yV0QRvjy1utDbVgW2z4Ik5XKoU_ujMec/view');
+  assert.equal(cliUrlDrive.gdriveRef, `https://drive.google.com/file/d/${TEST_FILE_ID}/view`);
   assert.equal(cliUrlDrive.inputPath, null);
   assert.equal(cliUrlDrive.outputPath, null);
 });
