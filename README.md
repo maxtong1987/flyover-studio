@@ -2,6 +2,17 @@
 
 A web application and headless CLI that turns Garmin `.tcx` (and `.gpx`) activity files into cinematic 3D terrain flyover videos exported as Instagram-ready H.264 `.mp4` files.
 
+## Screenshots
+
+### 9:16 Reels / Stories — 3D Satellite Flyover (Speed / Pace Heatmap)
+![Flyover Studio 9:16 Reels 3D Satellite Flyover](docs/screenshots/studio-flyover.png)
+
+### 16:9 Landscape — Alpe d'Huez 3D Climb (Elevation Heatmap & Telemetry Charts)
+![Flyover Studio 16:9 Landscape Elevation Heatmap](docs/screenshots/alpe-dhuez-landscape.png)
+
+### Act 3 Finale — 3D Route Overview & Summary Card
+![Flyover Studio Finale Overview and Summary Card](docs/screenshots/finale-summary.png)
+
 ## Features
 
 - **TCX / GPX Import, Google Drive & Samples**: Drag-and-drop `.tcx`/`.gpx` files, browse or paste Google Drive file/folder links (auto-loading the latest TCX from your configured Drive folder by default), or load built-in sample routes.
