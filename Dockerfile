@@ -31,7 +31,7 @@ CMD ["node", "/app/server.mjs"]
 #   docker build --target cli -t flyover-studio-cli .
 #   docker run --rm -v "$PWD:/work" flyover-studio-cli /work/run.tcx --out /work/out.mp4
 # -----------------------------------------------------------------------------
-FROM mcr.microsoft.com/playwright:v1.52.0-noble AS cli
+FROM mcr.microsoft.com/playwright:v1.55.1-noble AS cli
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ffmpeg \
