@@ -33,7 +33,7 @@ let lastFrameTs = null;
 let activeExportAbort = null;
 const gdriveState = {
   folderId: null,
-  folderName: 'My exercise',
+  folderName: 'Activity folder',
   files: [],
   activeFileId: null
 };
@@ -238,7 +238,7 @@ function renderGdriveFileOptions(files, activeFileId = null) {
 
 function applyGdriveListing(listing, activeFileId = gdriveState.activeFileId) {
   gdriveState.folderId = listing.folderId;
-  gdriveState.folderName = listing.folderName || 'My exercise';
+  gdriveState.folderName = listing.folderName || 'Activity folder';
   gdriveState.files = listing.files || [];
   if (els.gdriveFolderLabel) {
     els.gdriveFolderLabel.textContent = `Google Drive — ${gdriveState.folderName}`;
