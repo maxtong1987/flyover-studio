@@ -29,9 +29,39 @@ const MIME_TYPES = {
   '.mp4': 'video/mp4'
 };
 
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer'
+};
+
+function checkSameOrigin(req, res) {
+  const sfs = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (sfs && sfs !== 'same-origin' && sfs !== 'none') {
+    sendJson(res, 403, { error: 'Cross-site request blocked' });
+    return false;
+  }
+  const origin = String(req.headers.origin || '').trim();
+  if (origin) {
+    const host = String(req.headers.host || '').trim().toLowerCase();
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      if (!host || originHost !== host) {
+        sendJson(res, 403, { error: 'Origin mismatch' });
+        return false;
+      }
+    } catch {
+      sendJson(res, 403, { error: 'Invalid origin' });
+      return false;
+    }
+  }
+  return true;
+}
+
 function sendJson(res, statusCode, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
     'Cache-Control': 'no-store'
@@ -67,7 +97,18 @@ async function readJsonBody(req) {
 }
 
 async function serveStaticFile(req, res, pathname) {
-  const cleanRel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch {
+    sendJson(res, 400, { error: 'Malformed URL path' });
+    return;
+  }
+  if (decodedPath.includes('\0')) {
+    sendJson(res, 400, { error: 'Invalid URL path' });
+    return;
+  }
+  const cleanRel = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
   const resolved = path.resolve(PUBLIC_DIR, cleanRel);
   if (!resolved.startsWith(PUBLIC_DIR + path.sep) && resolved !== path.join(PUBLIC_DIR, 'index.html')) {
     sendJson(res, 403, { error: 'Forbidden' });
@@ -100,6 +141,7 @@ function streamStaticPath(req, res, filePath, size) {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
   res.writeHead(200, {
+    ...SECURITY_HEADERS,
     'Content-Type': contentType,
     'Content-Length': size,
     'Cache-Control': 'no-store'
@@ -139,7 +181,13 @@ function requireJobId(url, res) {
 }
 
 async function serveMp4Download(req, res, url, encoderManager) {
-  const jobId = decodeURIComponent(url.pathname.slice('/api/encode/download/'.length));
+  let jobId;
+  try {
+    jobId = decodeURIComponent(url.pathname.slice('/api/encode/download/'.length));
+  } catch {
+    sendJson(res, 400, { error: 'Malformed jobId' });
+    return;
+  }
   const job = encoderManager.getJob(jobId);
   if (!job || job.status !== 'ready') {
     sendJson(res, 404, { error: 'Video not ready or expired' });
@@ -158,6 +206,7 @@ async function serveMp4Download(req, res, url, encoderManager) {
   const isAttachment = url.searchParams.get('download') === '1';
   const safeName = sanitizeFilename(job.filename);
   const baseHeaders = {
+    ...SECURITY_HEADERS,
     'Content-Type': 'video/mp4',
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'no-store',
@@ -168,7 +217,7 @@ async function serveMp4Download(req, res, url, encoderManager) {
   if (rangeHeader) {
     const range = parseByteRange(rangeHeader, totalSize);
     if (!range) {
-      res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+      res.writeHead(416, { ...SECURITY_HEADERS, 'Content-Range': `bytes */${totalSize}` });
       res.end();
       return;
     }
@@ -211,14 +260,13 @@ export function createAppServer({ gdriveClient = createGdriveClient() } = {}) {
           ok: true,
           encoder: encoderManager.encoderName,
           hardwareAccelerated: encoderManager.isHardwareAccelerated,
-          defaultGdriveFolderId: gdriveClient.defaultFolderId || null,
-          defaultGdriveFolderLabel: gdriveClient.defaultFolderLabel || null
+          defaultGdriveConfigured: Boolean(gdriveClient.defaultFolderId)
         });
         return;
       }
 
       if (req.method === 'GET' && pathname === '/api/gdrive/files') {
-        const folderRef = url.searchParams.get('folder') || gdriveClient.defaultFolderId || DEFAULT_GDRIVE_FOLDER_ID;
+        const folderRef = url.searchParams.get('folder') || '';
         const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
         const listing = await gdriveClient.listFolder(folderRef, { refresh });
         sendJson(res, 200, { ok: true, ...listing });
@@ -226,7 +274,7 @@ export function createAppServer({ gdriveClient = createGdriveClient() } = {}) {
       }
 
       if (req.method === 'GET' && pathname === '/api/gdrive/file') {
-        const ref = url.searchParams.get('ref') || gdriveClient.defaultFolderId || DEFAULT_GDRIVE_FOLDER_ID;
+        const ref = url.searchParams.get('ref') || '';
         const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
         const loaded = await gdriveClient.loadRef(ref, { refresh });
         sendJson(res, 200, { ok: true, ...loaded });
@@ -234,6 +282,7 @@ export function createAppServer({ gdriveClient = createGdriveClient() } = {}) {
       }
 
       if (req.method === 'POST' && pathname === '/api/encode/start') {
+        if (!checkSameOrigin(req, res)) return;
         const body = await readJsonBody(req);
         const result = encoderManager.startJob({
           width: body.width,
@@ -246,6 +295,7 @@ export function createAppServer({ gdriveClient = createGdriveClient() } = {}) {
       }
 
       if (req.method === 'POST' && pathname === '/api/encode/frames') {
+        if (!checkSameOrigin(req, res)) return;
         const jobId = requireJobId(url, res);
         if (!jobId) return;
         const buf = await readBodyBuffer(req, MAX_FRAME_BATCH_BYTES);
@@ -255,6 +305,7 @@ export function createAppServer({ gdriveClient = createGdriveClient() } = {}) {
       }
 
       if (req.method === 'POST' && pathname === '/api/encode/finish') {
+        if (!checkSameOrigin(req, res)) return;
         const jobId = requireJobId(url, res);
         if (!jobId) return;
         const result = await encoderManager.finishJob(jobId);
@@ -263,6 +314,7 @@ export function createAppServer({ gdriveClient = createGdriveClient() } = {}) {
       }
 
       if (req.method === 'POST' && pathname === '/api/encode/cancel') {
+        if (!checkSameOrigin(req, res)) return;
         const jobId = requireJobId(url, res);
         if (!jobId) return;
         const canceled = await encoderManager.cancelJob(jobId);

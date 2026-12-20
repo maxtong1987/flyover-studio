@@ -544,7 +544,7 @@ async function bootstrap() {
     updateStageLayout();
     const health = await healthPromise;
     let loadedFromDrive = false;
-    if (health?.defaultGdriveFolderId) {
+    if (health?.defaultGdriveConfigured) {
       loadedFromDrive = await loadLatestFromDefaultDrive({ refresh: false, silentFallback: true });
     } else if (els.selectGdriveFile) {
       els.selectGdriveFile.innerHTML = '<option value="">Paste a Drive link or set FLYOVER_GDRIVE_FOLDER_ID…</option>';

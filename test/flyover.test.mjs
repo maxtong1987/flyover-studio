@@ -1394,6 +1394,28 @@ test('gdrive client parses URLs/IDs, sorts newest TCX first, and powers /api/gdr
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(healthRes.headers.get('x-frame-options'), 'DENY');
+    assert.equal(healthRes.headers.get('referrer-policy'), 'no-referrer');
+    const healthData = await healthRes.json();
+    assert.equal('defaultGdriveFolderId' in healthData, false);
+    assert.equal(healthData.defaultGdriveConfigured, true);
+
+    // Cross-site POST must be blocked (CSRF protection)
+    const csrfRes = await fetch(`${baseUrl}/api/encode/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ width: 320, height: 240, fps: 30 })
+    });
+    assert.equal(csrfRes.status, 403);
+
+    // Encoded path traversal must be blocked and never expose files outside public/
+    const traversalRes = await fetch(`${baseUrl}/%2e%2e/package.json`);
+    assert.ok(traversalRes.status === 403 || traversalRes.status === 404);
+    assert.equal((await traversalRes.text()).includes('"playwright"'), false);
+
     const listRes = await fetch(`${baseUrl}/api/gdrive/files`);
     assert.equal(listRes.status, 200);
     const listData = await listRes.json();
