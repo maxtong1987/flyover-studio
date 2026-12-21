@@ -32,6 +32,9 @@ let mapScene = null;
 let rafId = null;
 let lastFrameTs = null;
 let activeExportAbort = null;
+let runlabLoaded = false;
+let pendingRunlabMessage = null;
+let resolveRunlabWait = null;
 const gdriveState = {
   folderId: null,
   folderName: '',
@@ -511,6 +514,63 @@ async function checkBackendHealth() {
   }
 }
 
+function applyRunlabMessage(event) {
+  const msg = event?.data;
+  if (!msg || typeof msg !== 'object' || msg.type !== 'FLYOVER_LOAD_TCX') return;
+  if (runlabLoaded) {
+    try {
+      event.source?.postMessage({ type: 'FLYOVER_LOADED', ok: true }, event.origin);
+    } catch {}
+    return;
+  }
+  const xml = msg.xml;
+  if (typeof xml !== 'string' || !xml.trim() || xml.length > 20 * 1024 * 1024) {
+    try {
+      event.source?.postMessage({ type: 'FLYOVER_LOADED', ok: false, error: 'Invalid TCX payload' }, event.origin);
+    } catch {}
+    return;
+  }
+
+  const fileName = typeof msg.filename === 'string' && msg.filename.trim() ? msg.filename.trim() : 'runlab-activity.tcx';
+  const ok = loadActivityXml(xml, fileName);
+  if (ok) {
+    runlabLoaded = true;
+    if (typeof msg.title === 'string' && msg.title.trim()) {
+      state.title = msg.title.trim();
+      els.inputTitle.value = state.title;
+    }
+    if (typeof msg.sport === 'string' && [...els.selectSport.options].some((o) => o.value === msg.sport)) {
+      state.sport = msg.sport;
+      els.selectSport.value = msg.sport;
+    }
+    renderCurrentFrame();
+    setGdriveStatus(`Loaded "${fileName}" from RunLab Tracker`);
+    if (window.location.search.includes('source=runlab')) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }
+  try {
+    event.source?.postMessage(
+      { type: 'FLYOVER_LOADED', ok, error: ok ? null : (els.errorBanner?.textContent || 'Unable to parse TCX') },
+      event.origin
+    );
+  } catch {}
+  if (resolveRunlabWait) {
+    resolveRunlabWait(ok);
+    resolveRunlabWait = null;
+  }
+}
+
+window.addEventListener('message', (event) => {
+  if (!window.opener || event.source !== window.opener) return;
+  if (!event.data || event.data.type !== 'FLYOVER_LOAD_TCX') return;
+  if (!mapScene) {
+    pendingRunlabMessage = event;
+    return;
+  }
+  applyRunlabMessage(event);
+});
+
 async function bootstrap() {
   syncStudioControlsFromState(els, state);
   bindStudioControls(els, state, {
@@ -554,8 +614,31 @@ async function bootstrap() {
     mapScene.setRenderListener(() => drawHudForCurrentState());
     updateStageLayout();
     const health = await healthPromise;
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const isRunlabLaunch = searchParams.get('source') === 'runlab' && Boolean(window.opener);
+    if (pendingRunlabMessage) {
+      const queued = pendingRunlabMessage;
+      pendingRunlabMessage = null;
+      applyRunlabMessage(queued);
+    } else if (isRunlabLaunch && !runlabLoaded) {
+      setGdriveStatus('Receiving GPS route from RunLab Tracker…');
+      await new Promise((resolve) => {
+        resolveRunlabWait = resolve;
+        try {
+          window.opener.postMessage({ type: 'FLYOVER_READY' }, '*');
+        } catch {}
+        setTimeout(() => {
+          if (resolveRunlabWait) {
+            resolveRunlabWait(false);
+            resolveRunlabWait = null;
+          }
+        }, 4500);
+      });
+    }
+
     const shortcutSample = resolveShortcutSample(window.location.search);
-    if (!pwa.wasLaunchFileHandled()) {
+    if (!runlabLoaded && !pwa.wasLaunchFileHandled()) {
       if (shortcutSample) {
         await loadSampleFile(shortcutSample);
       } else {
@@ -565,7 +648,7 @@ async function bootstrap() {
         } else if (els.selectGdriveFile) {
           els.selectGdriveFile.innerHTML = '<option value="">Paste a Drive link or set FLYOVER_GDRIVE_FOLDER_ID…</option>';
         }
-        if (!loadedFromDrive && !pwa.wasLaunchFileHandled()) {
+        if (!runlabLoaded && !loadedFromDrive && !pwa.wasLaunchFileHandled()) {
           await loadSampleFile('samples/marin-headlands-trail-run.tcx');
         }
       }

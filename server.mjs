@@ -350,7 +350,11 @@ export function createAppServer({ gdriveClient = createGdriveClient() } = {}) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const server = createAppServer();
-  server.listen(PORT, HOST, () => {
+  const listenOpts =
+    HOST === '0.0.0.0' || HOST === '::' || !HOST
+      ? { port: PORT, host: '::', ipv6Only: false }
+      : { port: PORT, host: HOST };
+  server.listen(listenOpts, () => {
     const displayHost = HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST;
     const accelTag = server.encoderManager.isHardwareAccelerated ? 'GPU' : 'CPU';
     console.log(

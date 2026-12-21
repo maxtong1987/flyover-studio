@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 const SHELL_CACHE = `flyover-shell-${CACHE_VERSION}`;
 const CDN_CACHE = `flyover-cdn-${CACHE_VERSION}`;
 const API_CACHE = `flyover-api-${CACHE_VERSION}`;
@@ -15,7 +15,7 @@ const SHELL_ASSETS = [
   '/icons/icon-maskable-192.png',
   '/icons/icon-maskable-512.png',
   '/icons/apple-touch-icon.png',
-  '/js/app.mjs?v=10',
+  '/js/app.mjs?v=11',
   '/js/pwa.mjs',
   '/js/studio-state.mjs',
   '/js/dom-bindings.mjs',
