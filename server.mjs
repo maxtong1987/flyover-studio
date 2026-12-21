@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FfmpegEncodeManager, sanitizeFilename } from './lib/encoder.mjs';
-import { DEFAULT_GDRIVE_FOLDER_ID, createGdriveClient } from './lib/gdrive.mjs';
+import { createGdriveClient } from './lib/gdrive.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -175,6 +175,17 @@ function parseByteRange(rangeHeader, totalSize) {
   return { start, end: Math.min(end, totalSize - 1) };
 }
 
+function isTruthyParam(url, name) {
+  const val = url.searchParams.get(name);
+  return val === '1' || val === 'true';
+}
+
+export function resolveListenOptions(host, port) {
+  return host === '0.0.0.0' || host === '::' || !host
+    ? { port, host: '::', ipv6Only: false }
+    : { port, host };
+}
+
 function requireJobId(url, res) {
   const jobId = url.searchParams.get('jobId');
   if (!jobId) {
@@ -271,16 +282,14 @@ export function createAppServer({ gdriveClient = createGdriveClient() } = {}) {
 
       if (req.method === 'GET' && pathname === '/api/gdrive/files') {
         const folderRef = url.searchParams.get('folder') || '';
-        const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
-        const listing = await gdriveClient.listFolder(folderRef, { refresh });
+        const listing = await gdriveClient.listFolder(folderRef, { refresh: isTruthyParam(url, 'refresh') });
         sendJson(res, 200, { ok: true, ...listing });
         return;
       }
 
       if (req.method === 'GET' && pathname === '/api/gdrive/file') {
         const ref = url.searchParams.get('ref') || '';
-        const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
-        const loaded = await gdriveClient.loadRef(ref, { refresh });
+        const loaded = await gdriveClient.loadRef(ref, { refresh: isTruthyParam(url, 'refresh') });
         sendJson(res, 200, { ok: true, ...loaded });
         return;
       }
@@ -350,11 +359,7 @@ export function createAppServer({ gdriveClient = createGdriveClient() } = {}) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const server = createAppServer();
-  const listenOpts =
-    HOST === '0.0.0.0' || HOST === '::' || !HOST
-      ? { port: PORT, host: '::', ipv6Only: false }
-      : { port: PORT, host: HOST };
-  server.listen(listenOpts, () => {
+  server.listen(resolveListenOptions(HOST, PORT), () => {
     const displayHost = HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST;
     const accelTag = server.encoderManager.isHardwareAccelerated ? 'GPU' : 'CPU';
     console.log(

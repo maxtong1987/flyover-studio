@@ -22,7 +22,11 @@ import {
   syncStudioControlsFromState,
   bindStudioControls
 } from './dom-bindings.mjs';
-import { initPwa, resolveRunlabHandoff, resolveShortcutSample } from './pwa.mjs';
+import { initPwa, resolveShortcutSample } from './pwa.mjs';
+import { createGdriveController } from './gdrive-ui.mjs';
+import { createRunlabHandoffController } from './runlab-handoff.mjs';
+
+const DEFAULT_SAMPLE_PATH = 'samples/marin-headlands-trail-run.tcx';
 
 const state = createStudioState();
 const els = collectStudioElements(document);
@@ -32,17 +36,6 @@ let mapScene = null;
 let rafId = null;
 let lastFrameTs = null;
 let activeExportAbort = null;
-let runlabLoaded = false;
-let pendingRunlabMessage = null;
-let pendingRunlabHandoff = null;
-let resolveRunlabWait = null;
-const consumedRunlabUrls = new Set();
-const gdriveState = {
-  folderId: null,
-  folderName: '',
-  files: [],
-  activeFileId: null
-};
 
 function showError(msg) {
   els.errorBanner.textContent = msg;
@@ -73,9 +66,7 @@ function updateStageLayout() {
     els.hudCanvas.height = height;
   }
 
-  if (mapScene) {
-    mapScene.resizeStage(width, height);
-  }
+  mapScene?.resizeStage(width, height);
 
   els.stageSpecBadge.textContent = `${preset.badge} • ${preset.ratioLabel} • ${width}×${height} • H.264 MP4`;
   els.exportTargetDim.textContent = `${width} × ${height} · ${state.fps} fps`;
@@ -137,10 +128,7 @@ function renderCurrentFrame() {
   const settings = buildRenderSettings(state);
   const frameState = evaluateFrameAt(state.timeline, state.videoProgress, settings);
 
-  if (mapScene) {
-    mapScene.applyFrame(frameState, state.timeline, settings);
-  }
-
+  mapScene?.applyFrame(frameState, state.timeline, settings);
   drawHudForCurrentState(frameState);
   updateTransportUi();
 }
@@ -157,6 +145,18 @@ function rebuildTimeline({ resetProgress = false } = {}) {
     state.videoProgress = 0.28;
   }
   updateSummaryStrip();
+  renderCurrentFrame();
+}
+
+function applyActivityMetadata(title, sport) {
+  if (typeof title === 'string' && title.trim()) {
+    state.title = title.trim();
+    els.inputTitle.value = state.title;
+  }
+  if (typeof sport === 'string' && [...els.selectSport.options].some((o) => o.value === sport)) {
+    state.sport = sport;
+    els.selectSport.value = sport;
+  }
   renderCurrentFrame();
 }
 
@@ -182,10 +182,7 @@ function loadActivityXml(xmlText, fileName, { samplePath = null, gdriveFileId = 
       btn.classList.toggle('active', Boolean(samplePath && btn.dataset.sample === samplePath));
     });
 
-    gdriveState.activeFileId = gdriveFileId || null;
-    if (els.selectGdriveFile) {
-      els.selectGdriveFile.value = gdriveFileId || '';
-    }
+    gdrive.setActiveFile(gdriveFileId);
 
     els.chkHudHr.disabled = !parsed.hasHeartRate;
     els.hrDataBadge.classList.toggle('hidden', parsed.hasHeartRate);
@@ -202,151 +199,22 @@ function loadActivityXml(xmlText, fileName, { samplePath = null, gdriveFileId = 
   }
 }
 
-function setGdriveStatus(msg = '') {
-  if (!els.gdriveStatus) return;
-  els.gdriveStatus.textContent = msg;
-  els.gdriveStatus.classList.toggle('hidden', !msg);
-}
+const gdrive = createGdriveController({
+  els,
+  onLoadActivity: loadActivityXml,
+  onError: showError
+});
 
-function setGdriveBusy(busy) {
-  if (els.btnGdriveRefresh) els.btnGdriveRefresh.disabled = busy;
-  if (els.btnGdriveLoad) els.btnGdriveLoad.disabled = busy;
-  if (els.selectGdriveFile) els.selectGdriveFile.disabled = busy;
-}
-
-function renderGdriveFileOptions(files, activeFileId = null) {
-  if (!els.selectGdriveFile) return;
-  els.selectGdriveFile.innerHTML = '';
-
-  if (!files || files.length === 0) {
-    const emptyOpt = document.createElement('option');
-    emptyOpt.value = '';
-    emptyOpt.textContent = 'No .tcx / .gpx files in folder';
-    els.selectGdriveFile.appendChild(emptyOpt);
-    return;
-  }
-
-  const placeholderOpt = document.createElement('option');
-  placeholderOpt.value = '';
-  placeholderOpt.textContent = `Choose from ${files.length} Drive file${files.length === 1 ? '' : 's'}…`;
-  els.selectGdriveFile.appendChild(placeholderOpt);
-
-  for (const file of files) {
-    const opt = document.createElement('option');
-    opt.value = file.id;
-    const sizeText = file.size ? ` · ${formatBytes(file.size)}` : '';
-    opt.textContent = `${file.name}${sizeText}`;
-    els.selectGdriveFile.appendChild(opt);
-  }
-
-  els.selectGdriveFile.value = activeFileId || '';
-}
-
-function applyGdriveListing(listing, activeFileId = gdriveState.activeFileId) {
-  gdriveState.folderId = listing.folderId;
-  gdriveState.folderName = listing.folderName || '';
-  gdriveState.files = listing.files || [];
-  if (els.gdriveFolderLabel) {
-    els.gdriveFolderLabel.textContent =
-      gdriveState.folderName && gdriveState.folderName !== 'Google Drive'
-        ? `Google Drive — ${gdriveState.folderName}`
-        : 'Google Drive';
-  }
-  renderGdriveFileOptions(gdriveState.files, activeFileId);
-}
-
-async function fetchJsonApi(url) {
-  const res = await fetch(url, { cache: 'no-store' });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.ok === false) {
-    throw new Error(data.error || `Request failed (${res.status})`);
-  }
-  return data;
-}
-
-async function loadGdriveRef(ref, { refresh = false, silentError = false } = {}) {
-  setGdriveBusy(true);
-  setGdriveStatus('Loading TCX from Google Drive…');
-  try {
-    const params = new URLSearchParams();
-    if (ref) params.set('ref', ref);
-    if (refresh) params.set('refresh', '1');
-    const data = await fetchJsonApi(`/api/gdrive/file?${params.toString()}`);
-
-    if (data.folderId && Array.isArray(data.files)) {
-      applyGdriveListing(data, data.id);
-    }
-
-    const ok = loadActivityXml(data.xml, data.name, { gdriveFileId: data.id });
-    if (ok) {
-      const originLabel = data.source === 'cache' ? 'Google Drive (synced)' : 'Google Drive';
-      setGdriveStatus(`Loaded "${data.name}" from ${originLabel}`);
-    } else {
-      setGdriveStatus('');
-    }
-    return ok;
-  } catch (err) {
-    const msg = err?.message || 'Unable to load activity from Google Drive';
-    setGdriveStatus('');
-    if (!silentError) showError(msg);
-    return false;
-  } finally {
-    setGdriveBusy(false);
-  }
-}
-
-async function loadLatestFromDefaultDrive({ refresh = false, silentFallback = false } = {}) {
-  setGdriveBusy(true);
-  setGdriveStatus('Checking Google Drive folder…');
-  try {
-    const params = new URLSearchParams();
-    if (gdriveState.folderId) params.set('folder', gdriveState.folderId);
-    if (refresh) params.set('refresh', '1');
-    const listing = await fetchJsonApi(`/api/gdrive/files?${params.toString()}`);
-    applyGdriveListing(listing, null);
-
-    if (!listing.files || listing.files.length === 0) {
-      setGdriveStatus('No .tcx / .gpx files found in Google Drive folder');
-      return false;
-    }
-
-    const maxAttempts = Math.min(listing.files.length, 5);
-    const skipped = [];
-    for (let i = 0; i < maxAttempts; i += 1) {
-      const candidate = listing.files[i];
-      setGdriveStatus(`Loading ${candidate.name} from Google Drive…`);
-      const fileParams = new URLSearchParams({ ref: candidate.id });
-      if (refresh) fileParams.set('refresh', '1');
-      const data = await fetchJsonApi(`/api/gdrive/file?${fileParams.toString()}`);
-      try {
-        loadActivityXml(data.xml, data.name, { gdriveFileId: data.id, throwOnError: true });
-        const skipNote = skipped.length > 0 ? ` (skipped non-GPS: ${skipped.join(', ')})` : '';
-        const cacheHint =
-          refresh && data.source === 'cache'
-            ? " · synced mirror (run 'gdrive auth login' for live refresh)"
-            : '';
-        setGdriveStatus(`Loaded latest: ${data.name}${skipNote}${cacheHint}`);
-        return true;
-      } catch (parseErr) {
-        skipped.push(candidate.name);
-        if (i === maxAttempts - 1) {
-          throw parseErr;
-        }
-      }
-    }
-    return false;
-  } catch (err) {
-    const msg = err?.message || 'Google Drive unavailable';
-    if (els.selectGdriveFile && gdriveState.files.length === 0) {
-      els.selectGdriveFile.innerHTML = '<option value="">Google Drive unavailable</option>';
-    }
-    setGdriveStatus(silentFallback ? 'Google Drive unavailable — using sample route' : '');
-    if (!silentFallback) showError(msg);
-    return false;
-  } finally {
-    setGdriveBusy(false);
-  }
-}
+const runlab = createRunlabHandoffController({
+  isReady: () => Boolean(mapScene),
+  onLoadActivity: loadActivityXml,
+  onApplyMetadata: applyActivityMetadata,
+  onStatus: (msg) => gdrive.setStatus(msg),
+  onBusy: (busy) => gdrive.setBusy(busy),
+  onError: showError,
+  getLastError: () => els.errorBanner?.textContent || ''
+});
+runlab.attachMessageListener();
 
 async function loadSampleFile(samplePath) {
   try {
@@ -422,6 +290,12 @@ function restartPlayback() {
   startPlaybackLoop();
 }
 
+function formatExportEngineLabel(result) {
+  if (result.engine === 'webcodecs-gpu') return 'Direct GPU WebCodecs (H.264 + AAC)';
+  if (result.engine === 'webcodecs-mp4') return 'WebCodecs (H.264 + AAC)';
+  return `FFmpeg (${result.encoder})`;
+}
+
 async function runExport() {
   if (state.isExporting || !state.timeline || !mapScene) return;
 
@@ -463,12 +337,7 @@ async function runExport() {
     els.downloadMp4Btn.href = result.downloadUrl;
     els.downloadMp4Btn.setAttribute('download', result.filename);
     if (els.modalEngine) {
-      els.modalEngine.textContent =
-        result.engine === 'webcodecs-gpu'
-          ? 'Direct GPU WebCodecs (H.264 + AAC)'
-          : result.engine === 'webcodecs-mp4'
-            ? 'WebCodecs (H.264 + AAC)'
-            : `FFmpeg (${result.encoder})`;
+      els.modalEngine.textContent = formatExportEngineLabel(result);
     }
     els.modalRes.textContent = `${result.width}×${result.height} · ${result.fps}fps · ${result.durationSec}s`;
     els.modalSize.textContent = formatBytes(result.sizeBytes);
@@ -516,114 +385,35 @@ async function checkBackendHealth() {
   }
 }
 
-function applyRunlabMetadata(title, sport) {
-  if (typeof title === 'string' && title.trim()) {
-    state.title = title.trim();
-    els.inputTitle.value = state.title;
-  }
-  if (typeof sport === 'string' && [...els.selectSport.options].some((o) => o.value === sport)) {
-    state.sport = sport;
-    els.selectSport.value = sport;
-  }
-}
+async function loadInitialActivity(health, pwa) {
+  await runlab.processInitialLaunch();
+  if (runlab.wasLoaded() || pwa.wasLaunchFileHandled()) return;
 
-async function loadRunlabHandoff(handoff) {
-  if (!handoff?.url || consumedRunlabUrls.has(handoff.url)) return false;
-  consumedRunlabUrls.add(handoff.url);
-  setGdriveBusy(true);
-  setGdriveStatus('Loading GPS route from RunLab Tracker…');
-  try {
-    const res = await fetch(handoff.url, { mode: 'cors', credentials: 'omit', cache: 'no-store' });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || `RunLab TCX fetch failed (${res.status})`);
-    }
-    const xml = await res.text();
-    if (!xml.trim() || xml.length > 20 * 1024 * 1024) {
-      throw new Error('Invalid or oversized TCX from RunLab Tracker');
-    }
-    const disp = res.headers.get('Content-Disposition') || '';
-    const fnMatch = disp.match(/filename="([^"]+)"/i);
-    const fileName = fnMatch ? fnMatch[1] : 'runlab-activity.tcx';
-    const ok = loadActivityXml(xml, fileName);
-    if (ok) {
-      runlabLoaded = true;
-      applyRunlabMetadata(handoff.title, handoff.sport);
-      renderCurrentFrame();
-      setGdriveStatus(`Loaded "${fileName}" from RunLab Tracker`);
-      if (window.location.search.includes('runlab_tcx=')) {
-        window.history.replaceState({}, '', window.location.pathname);
-      }
-      return true;
-    }
-    setGdriveStatus('');
-    return false;
-  } catch (err) {
-    setGdriveStatus('');
-    showError(err?.message || 'Unable to load GPS route from RunLab Tracker');
-    return false;
-  } finally {
-    setGdriveBusy(false);
-  }
-}
-
-function applyRunlabMessage(event) {
-  const msg = event?.data;
-  if (!msg || typeof msg !== 'object' || msg.type !== 'FLYOVER_LOAD_TCX') return;
-  if (runlabLoaded) {
-    try {
-      event.source?.postMessage({ type: 'FLYOVER_LOADED', ok: true }, event.origin);
-    } catch {}
-    return;
-  }
-  const xml = msg.xml;
-  if (typeof xml !== 'string' || !xml.trim() || xml.length > 20 * 1024 * 1024) {
-    try {
-      event.source?.postMessage({ type: 'FLYOVER_LOADED', ok: false, error: 'Invalid TCX payload' }, event.origin);
-    } catch {}
+  const shortcutSample = resolveShortcutSample(window.location.search);
+  if (shortcutSample) {
+    await loadSampleFile(shortcutSample);
     return;
   }
 
-  const fileName = typeof msg.filename === 'string' && msg.filename.trim() ? msg.filename.trim() : 'runlab-activity.tcx';
-  const ok = loadActivityXml(xml, fileName);
-  if (ok) {
-    runlabLoaded = true;
-    applyRunlabMetadata(msg.title, msg.sport);
-    renderCurrentFrame();
-    setGdriveStatus(`Loaded "${fileName}" from RunLab Tracker`);
-    if (window.location.search.includes('source=runlab')) {
-      window.history.replaceState({}, '', window.location.pathname);
-    }
+  let loadedFromDrive = false;
+  if (health?.defaultGdriveConfigured) {
+    loadedFromDrive = await gdrive.loadLatestFromDefault({ refresh: false, silentFallback: true });
+  } else {
+    gdrive.showUnconfiguredHint();
   }
-  try {
-    event.source?.postMessage(
-      { type: 'FLYOVER_LOADED', ok, error: ok ? null : (els.errorBanner?.textContent || 'Unable to parse TCX') },
-      event.origin
-    );
-  } catch {}
-  if (resolveRunlabWait) {
-    resolveRunlabWait(ok);
-    resolveRunlabWait = null;
+
+  if (!runlab.wasLoaded() && !loadedFromDrive && !pwa.wasLaunchFileHandled()) {
+    await loadSampleFile(DEFAULT_SAMPLE_PATH);
   }
 }
-
-window.addEventListener('message', (event) => {
-  if (!window.opener || event.source !== window.opener) return;
-  if (!event.data || event.data.type !== 'FLYOVER_LOAD_TCX') return;
-  if (!mapScene) {
-    pendingRunlabMessage = event;
-    return;
-  }
-  applyRunlabMessage(event);
-});
 
 async function bootstrap() {
   syncStudioControlsFromState(els, state);
   bindStudioControls(els, state, {
     onFileSelected: handleFileObject,
-    onSelectGdriveFile: (fileId) => loadGdriveRef(fileId),
-    onLoadGdriveRef: (ref) => loadGdriveRef(ref),
-    onRefreshGdrive: () => loadLatestFromDefaultDrive({ refresh: true, silentFallback: false }),
+    onSelectGdriveFile: (fileId) => gdrive.loadRef(fileId),
+    onLoadGdriveRef: (ref) => gdrive.loadRef(ref),
+    onRefreshGdrive: () => gdrive.loadLatestFromDefault({ refresh: true, silentFallback: false }),
     onLoadSample: loadSampleFile,
     renderCurrentFrame,
     updateSummaryStrip,
@@ -644,18 +434,16 @@ async function bootstrap() {
     offlinePill: els.offlinePill,
     onOpenFile: handleFileObject,
     onLaunchUrl: async (targetUrl) => {
-      const handoff = resolveRunlabHandoff(targetUrl);
-      if (handoff) {
-        if (!mapScene) {
-          pendingRunlabHandoff = handoff;
+      const handledByRunlab = await runlab.handleLaunchUrl(targetUrl);
+      if (handledByRunlab) return true;
+      try {
+        const sample = resolveShortcutSample(new URL(targetUrl).search);
+        if (sample && mapScene) {
+          await loadSampleFile(sample);
           return true;
         }
-        return loadRunlabHandoff(handoff);
-      }
-      const sample = resolveShortcutSample(new URL(targetUrl).search);
-      if (sample && mapScene) {
-        await loadSampleFile(sample);
-        return true;
+      } catch {
+        // Malformed launch URL
       }
       return false;
     },
@@ -675,50 +463,9 @@ async function bootstrap() {
     });
     mapScene.setRenderListener(() => drawHudForCurrentState());
     updateStageLayout();
+
     const health = await healthPromise;
-
-    const searchParams = new URLSearchParams(window.location.search);
-    const urlHandoff = pendingRunlabHandoff || resolveRunlabHandoff(window.location.search);
-    pendingRunlabHandoff = null;
-    const isRunlabLaunch = searchParams.get('source') === 'runlab' && Boolean(window.opener);
-    if (urlHandoff) {
-      await loadRunlabHandoff(urlHandoff);
-    } else if (pendingRunlabMessage) {
-      const queued = pendingRunlabMessage;
-      pendingRunlabMessage = null;
-      applyRunlabMessage(queued);
-    } else if (isRunlabLaunch && !runlabLoaded) {
-      setGdriveStatus('Receiving GPS route from RunLab Tracker…');
-      await new Promise((resolve) => {
-        resolveRunlabWait = resolve;
-        try {
-          window.opener.postMessage({ type: 'FLYOVER_READY' }, '*');
-        } catch {}
-        setTimeout(() => {
-          if (resolveRunlabWait) {
-            resolveRunlabWait(false);
-            resolveRunlabWait = null;
-          }
-        }, 4500);
-      });
-    }
-
-    const shortcutSample = resolveShortcutSample(window.location.search);
-    if (!runlabLoaded && !pwa.wasLaunchFileHandled()) {
-      if (shortcutSample) {
-        await loadSampleFile(shortcutSample);
-      } else {
-        let loadedFromDrive = false;
-        if (health?.defaultGdriveConfigured) {
-          loadedFromDrive = await loadLatestFromDefaultDrive({ refresh: false, silentFallback: true });
-        } else if (els.selectGdriveFile) {
-          els.selectGdriveFile.innerHTML = '<option value="">Paste a Drive link or set FLYOVER_GDRIVE_FOLDER_ID…</option>';
-        }
-        if (!runlabLoaded && !loadedFromDrive && !pwa.wasLaunchFileHandled()) {
-          await loadSampleFile('samples/marin-headlands-trail-run.tcx');
-        }
-      }
-    }
+    await loadInitialActivity(health, pwa);
     await mapScene.waitUntilLoaded();
     renderCurrentFrame();
   } catch (err) {

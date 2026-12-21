@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v4';
+const CACHE_VERSION = 'v5';
 const SHELL_CACHE = `flyover-shell-${CACHE_VERSION}`;
 const CDN_CACHE = `flyover-cdn-${CACHE_VERSION}`;
 const API_CACHE = `flyover-api-${CACHE_VERSION}`;
@@ -15,8 +15,10 @@ const SHELL_ASSETS = [
   '/icons/icon-maskable-192.png',
   '/icons/icon-maskable-512.png',
   '/icons/apple-touch-icon.png',
-  '/js/app.mjs?v=12',
+  '/js/app.mjs?v=13',
   '/js/pwa.mjs',
+  '/js/gdrive-ui.mjs',
+  '/js/runlab-handoff.mjs',
   '/js/studio-state.mjs',
   '/js/dom-bindings.mjs',
   '/js/tcx-parser.mjs',

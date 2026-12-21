@@ -1,3 +1,5 @@
+export { resolveRunlabHandoff } from './runlab-handoff.mjs';
+
 const SHORTCUT_SAMPLES = Object.freeze({
   marin: 'samples/marin-headlands-trail-run.tcx',
   alpe: 'samples/alpe-dhuez-climb.tcx',
@@ -8,34 +10,6 @@ export function resolveShortcutSample(search = '') {
   const params = new URLSearchParams(search);
   const key = (params.get('sample') || '').trim().toLowerCase();
   return SHORTCUT_SAMPLES[key] || null;
-}
-
-export function resolveRunlabHandoff(searchOrUrl = '') {
-  if (!searchOrUrl) return null;
-  let params;
-  try {
-    if (/^https?:\/\//i.test(searchOrUrl)) {
-      params = new URL(searchOrUrl).searchParams;
-    } else {
-      params = new URLSearchParams(searchOrUrl);
-    }
-  } catch {
-    return null;
-  }
-  const rawUrl = (params.get('runlab_tcx') || '').trim();
-  if (!rawUrl) return null;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    if (!parsed.pathname.startsWith('/api/telemetry/handoff/')) return null;
-    return {
-      url: parsed.toString(),
-      title: (params.get('title') || '').trim(),
-      sport: (params.get('sport') || '').trim()
-    };
-  } catch {
-    return null;
-  }
 }
 
 export function isStandalonePwa(win = window) {

@@ -1593,7 +1593,8 @@ test('PWA manifest, icons, service worker, and shortcut resolution are valid and
       }
     }
 
-    // 3. Service Worker is served with scope header and all precached local paths exist
+    // 3. Service Worker is served with scope header, all precached local paths exist,
+    //    and index.html + all browser JS modules stay in sync with SHELL_ASSETS
     const swRes = await fetch(`${baseUrl}/sw.js`);
     assert.equal(swRes.status, 200);
     assert.ok(swRes.headers.get('content-type')?.startsWith('application/javascript'));
@@ -1602,13 +1603,215 @@ test('PWA manifest, icons, service worker, and shortcut resolution are valid and
     const assetBlock = /const SHELL_ASSETS = \[([\s\S]*?)\];/.exec(swSource);
     assert.ok(assetBlock, 'SHELL_ASSETS array should exist in sw.js');
     const precachePaths = [...assetBlock[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    const precacheSet = new Set(precachePaths);
     assert.ok(precachePaths.length >= 15);
     for (const assetPath of precachePaths) {
       const res = await fetch(`${baseUrl}${assetPath}`);
       assert.equal(res.status, 200, `Precached asset ${assetPath} must return 200`);
     }
+
+    // Verify local stylesheet/script URLs in index.html match sw.js precache entries
+    const localRefs = [...html.matchAll(/(?:href|src)="(styles\.css[^"]*|js\/[^"]+)"/g)].map((m) => `/${m[1]}`);
+    for (const ref of localRefs) {
+      assert.ok(precacheSet.has(ref), `index.html asset ${ref} must be precached in sw.js SHELL_ASSETS`);
+    }
+
+    // Verify every browser JS module in public/js/ (except headless-runner.mjs) is precached
+    const jsFiles = (await fs.readdir(path.join(ROOT_DIR, 'public/js'))).filter(
+      (f) => f.endsWith('.mjs') && f !== 'headless-runner.mjs'
+    );
+    const precacheBasenames = new Set(precachePaths.map((p) => p.split('?')[0]));
+    for (const file of jsFiles) {
+      assert.ok(precacheBasenames.has(`/js/${file}`), `/js/${file} must be listed in sw.js SHELL_ASSETS`);
+    }
   } finally {
     await server.encoderManager.disposeAll();
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('runlab-handoff controller handles URL tokens, Content-Disposition filenames, postMessage queueing, and dual-stack bind', async () => {
+  const {
+    resolveRunlabHandoff,
+    extractDispositionFilename,
+    createRunlabHandoffController
+  } = await import('../public/js/runlab-handoff.mjs');
+  const { resolveListenOptions } = await import('../server.mjs');
+
+  // Dual-stack bind helper
+  assert.deepEqual(resolveListenOptions('0.0.0.0', 3456), { port: 3456, host: '::', ipv6Only: false });
+  assert.deepEqual(resolveListenOptions('127.0.0.1', 3456), { port: 3456, host: '127.0.0.1' });
+
+  // URL handoff parsing & validation
+  const validHandoff = resolveRunlabHandoff(
+    'https://flyover.example/?runlab_tcx=https%3A%2F%2Frunlab.example%2Fapi%2Ftelemetry%2Fhandoff%2Fabc123&title=Morning%2010K&sport=Running'
+  );
+  assert.deepEqual(validHandoff, {
+    url: 'https://runlab.example/api/telemetry/handoff/abc123',
+    title: 'Morning 10K',
+    sport: 'Running'
+  });
+  assert.equal(resolveRunlabHandoff('?runlab_tcx=javascript:alert(1)'), null);
+  assert.equal(resolveRunlabHandoff('?runlab_tcx=https%3A%2F%2Fevil.example%2Fother%2Fpath'), null);
+
+  // Content-Disposition filename parsing & sanitization
+  assert.equal(extractDispositionFilename('attachment; filename="tempo-run.tcx"'), 'tempo-run.tcx');
+  assert.equal(extractDispositionFilename("attachment; filename*=UTF-8''2026%20Trail%20Run.tcx"), '2026 Trail Run.tcx');
+  assert.equal(extractDispositionFilename('attachment; filename="../../etc/passwd"'), 'passwd');
+  assert.equal(extractDispositionFilename(''), 'runlab-activity.tcx');
+
+  // 1. URL token handoff loads once and deduplicates repeated launches of the same token URL
+  const loadedCalls = [];
+  const metadataCalls = [];
+  const historyCalls = [];
+  const fakeWin = {
+    location: {
+      pathname: '/',
+      search: '?runlab_tcx=https%3A%2F%2Frunlab.example%2Fapi%2Ftelemetry%2Fhandoff%2Ftok1&title=Tempo&sport=Running'
+    },
+    history: {
+      replaceState(_s, _t, url) {
+        historyCalls.push(url);
+        fakeWin.location.search = '';
+      }
+    }
+  };
+  let fetchCount = 0;
+  const controller = createRunlabHandoffController({
+    win: fakeWin,
+    fetchImpl: async () => {
+      fetchCount += 1;
+      return {
+        ok: true,
+        headers: new Headers({ 'Content-Disposition': 'attachment; filename="tempo.tcx"' }),
+        text: async () => '<TrainingCenterDatabase></TrainingCenterDatabase>'
+      };
+    },
+    onLoadActivity: (xml, fileName) => {
+      loadedCalls.push({ xml, fileName });
+      return true;
+    },
+    onApplyMetadata: (title, sport) => metadataCalls.push({ title, sport })
+  });
+
+  const firstOk = await controller.processInitialLaunch();
+  assert.equal(firstOk, true);
+  assert.equal(controller.wasLoaded(), true);
+  assert.equal(fetchCount, 1);
+  assert.equal(loadedCalls[0].fileName, 'tempo.tcx');
+  assert.deepEqual(metadataCalls[0], { title: 'Tempo', sport: 'Running' });
+  assert.deepEqual(historyCalls, ['/']);
+
+  // Duplicate URL token is ignored cleanly
+  const dupOk = await controller.loadUrlHandoff({
+    url: 'https://runlab.example/api/telemetry/handoff/tok1',
+    title: 'Tempo',
+    sport: 'Running'
+  });
+  assert.equal(dupOk, false);
+  assert.equal(fetchCount, 1);
+
+  // 2. postMessage handoff queues before mapScene is ready and replies FLYOVER_LOADED once processed
+  let ready = false;
+  const replies = [];
+  const fakeOpener = {
+    postMessage(payload, origin) {
+      replies.push({ payload, origin });
+    }
+  };
+  const msgWin = {
+    opener: fakeOpener,
+    location: { pathname: '/', search: '?source=runlab' },
+    history: { replaceState() {} }
+  };
+  const msgLoaded = [];
+  const msgCtrl = createRunlabHandoffController({
+    win: msgWin,
+    isReady: () => ready,
+    onLoadActivity: (xml, fileName) => {
+      msgLoaded.push({ xml, fileName });
+      return true;
+    }
+  });
+
+  // Unauthorized sender is ignored
+  msgCtrl.handleMessageEvent({
+    source: {},
+    origin: 'https://evil.example',
+    data: { type: 'FLYOVER_LOAD_TCX', xml: '<TrainingCenterDatabase/>', filename: 'bad.tcx' }
+  });
+  assert.equal(msgLoaded.length, 0);
+
+  // Authorized opener message arriving before ready is queued until processInitialLaunch
+  msgCtrl.handleMessageEvent({
+    source: fakeOpener,
+    origin: 'https://runlab.example',
+    data: { type: 'FLYOVER_LOAD_TCX', xml: '<TrainingCenterDatabase/>', filename: 'race.tcx', title: 'Race', sport: 'Running' }
+  });
+  assert.equal(msgLoaded.length, 0);
+  ready = true;
+  const msgOk = await msgCtrl.processInitialLaunch();
+  assert.equal(msgOk, true);
+  assert.equal(msgLoaded[0].fileName, 'race.tcx');
+  assert.deepEqual(replies[0], {
+    payload: { type: 'FLYOVER_LOADED', ok: true, error: null },
+    origin: 'https://runlab.example'
+  });
+});
+
+test('gdrive-ui controller skips non-GPS files when loading latest workout from default folder', async () => {
+  const { createGdriveController } = await import('../public/js/gdrive-ui.mjs');
+  const statusLog = [];
+  const loaded = [];
+  const fakeStatusEl = {
+    textContent: '',
+    classList: {
+      toggle() {}
+    }
+  };
+  const controller = createGdriveController({
+    els: { gdriveStatus: fakeStatusEl },
+    fetchImpl: async (url) => {
+      if (url.startsWith('/api/gdrive/files')) {
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            folderId: 'folder1',
+            folderName: 'Workouts',
+            files: [
+              { id: 'treadmill1', name: 'indoor-treadmill.tcx', size: 1200 },
+              { id: 'outdoor1', name: 'outdoor-run.tcx', size: 3400 }
+            ]
+          })
+        };
+      }
+      if (url.includes('ref=treadmill1')) {
+        return {
+          ok: true,
+          json: async () => ({ ok: true, id: 'treadmill1', name: 'indoor-treadmill.tcx', xml: '<no-gps/>', source: 'cache' })
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ ok: true, id: 'outdoor1', name: 'outdoor-run.tcx', xml: '<gps-ok/>', source: 'cache' })
+      };
+    },
+    onLoadActivity: (xml, name, opts) => {
+      if (xml === '<no-gps/>') {
+        if (opts.throwOnError) throw new Error('No GPS coordinates');
+        return false;
+      }
+      loaded.push({ xml, name, gdriveFileId: opts.gdriveFileId });
+      statusLog.push(name);
+      return true;
+    }
+  });
+
+  const ok = await controller.loadLatestFromDefault({ refresh: false, silentFallback: true });
+  assert.equal(ok, true);
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0].name, 'outdoor-run.tcx');
+  assert.equal(loaded[0].gdriveFileId, 'outdoor1');
+  assert.ok(fakeStatusEl.textContent.includes('skipped non-GPS: indoor-treadmill.tcx'));
 });

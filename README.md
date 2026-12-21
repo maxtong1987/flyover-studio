@@ -136,5 +136,6 @@ npm test
 - `public/js/route-renderer.mjs` — 2D overlay renderer for glowing 3D route traces, anticipatory split markers, and athlete beacon.
 - `public/js/hud-renderer.mjs` — Broadcast HUD overlays, telemetry charts, and safe-zone guides.
 - `public/js/exporter.mjs` — Pipelined frame capture, OffscreenCanvas pool, and FFmpeg / WebCodecs export orchestration.
-- `public/js/studio-state.mjs`, `public/js/dom-bindings.mjs`, `public/js/app.mjs` — Studio state, UI bindings, and application lifecycle.
+- `public/js/studio-state.mjs`, `public/js/dom-bindings.mjs`, `public/js/gdrive-ui.mjs`, `public/js/runlab-handoff.mjs`, `public/js/pwa.mjs`, `public/js/app.mjs` — Studio state, UI bindings, Google Drive picker, RunLab handoff, PWA lifecycle, and application orchestration.
+- `public/manifest.webmanifest`, `public/sw.js`, `public/icons/` — PWA installability metadata, icons, file/link handlers, and offline service worker.
 - `test/flyover.test.mjs` — Node test suite covering parsing, math, rendering, encoding, HTTP range streaming, and CLI config resolution.
