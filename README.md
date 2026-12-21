@@ -26,6 +26,7 @@ A web application and headless CLI that turns Garmin `.tcx` (and `.gpx`) activit
 - **GPU-Accelerated Instagram MP4 Export**:
   - Presets for `9:16` Reels/Stories (`1080×1920`), `4:5` Feed Portrait (`1080×1350`), `1:1` Square (`1080×1080`), and `16:9` Landscape (`1920×1080`), plus a `Fast HD` 720p tier.
   - **Direct GPU (WebCodecs)** MP4 export with muxed 44.1 kHz silent stereo AAC (`+faststart`), plus **Server FFmpeg** encoding with automatic GPU hardware detection (`h264_nvenc`, `h264_videotoolbox`, `h264_vaapi`, `h264_qsv`) and `libx264` CPU fallback.
+- **Progressive Web App (PWA)**: Installable on desktop and mobile (`manifest.webmanifest`, maskable icons, `.tcx`/`.gpx` OS file-handler integration, quick-launch shortcuts, and offline app-shell caching via `sw.js`).
 - **Headless CLI (`cli.mjs`) & Container (`Dockerfile`)**: Render `.tcx + config.json → .mp4` from the terminal or inside Podman/Docker using the exact same rendering pipeline.
 
 ## Requirements

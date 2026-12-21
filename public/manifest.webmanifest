@@ -1,0 +1,118 @@
+{
+  "id": "/",
+  "name": "Flyover Studio — 3D TCX Route Videos",
+  "short_name": "Flyover Studio",
+  "description": "Turn Garmin .tcx and .gpx activity files into cinematic 3D terrain flyover videos exported as Instagram-ready H.264 MP4s.",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": [
+    "window-controls-overlay",
+    "standalone",
+    "minimal-ui"
+  ],
+  "orientation": "any",
+  "background_color": "#0b0e14",
+  "theme_color": "#0b0e14",
+  "categories": [
+    "photo",
+    "video",
+    "sports",
+    "fitness",
+    "utilities"
+  ],
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Marin Headlands Run",
+      "short_name": "Marin Trail",
+      "description": "Open the Marin Headlands 3D trail run sample",
+      "url": "/?sample=marin",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Alpe d'Huez Climb",
+      "short_name": "Alpe d'Huez",
+      "description": "Open the Alpe d'Huez 3D cycling climb sample",
+      "url": "/?sample=alpe",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Central Park Tempo",
+      "short_name": "Central Park",
+      "description": "Open the Central Park tempo run sample",
+      "url": "/?sample=central-park",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "/",
+      "accept": {
+        "application/xml": [
+          ".tcx",
+          ".gpx"
+        ],
+        "text/xml": [
+          ".tcx",
+          ".gpx"
+        ],
+        "application/vnd.garmin.tcx+xml": [
+          ".tcx"
+        ],
+        "application/gpx+xml": [
+          ".gpx"
+        ]
+      }
+    }
+  ]
+}

@@ -1542,3 +1542,73 @@ test('WebCodecs exporter selects level-appropriate AVC codecs and muxes silent 4
   assert.equal(chunks[1].meta, undefined);
   assert.ok(chunks[chunks.length - 1].timestamp + chunks[chunks.length - 1].duration >= 15_000_000);
 });
+
+test('PWA manifest, icons, service worker, and shortcut resolution are valid and served cleanly', async () => {
+  const { resolveShortcutSample } = await import('../public/js/pwa.mjs');
+  assert.equal(resolveShortcutSample('?sample=marin'), 'samples/marin-headlands-trail-run.tcx');
+  assert.equal(resolveShortcutSample('?sample=alpe'), 'samples/alpe-dhuez-climb.tcx');
+  assert.equal(resolveShortcutSample('?sample=central-park'), 'samples/central-park-tempo.tcx');
+  assert.equal(resolveShortcutSample('?sample=unknown'), null);
+  assert.equal(resolveShortcutSample(''), null);
+
+  const server = createAppServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. HTML includes PWA manifest, theme-color, apple-touch-icon, and install/offline controls
+    const htmlRes = await fetch(`${baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.ok(html.includes('rel="manifest" href="manifest.webmanifest"'));
+    assert.ok(html.includes('name="theme-color"'));
+    assert.ok(html.includes('rel="apple-touch-icon"'));
+    assert.ok(html.includes('id="btn-install-pwa"'));
+    assert.ok(html.includes('id="offline-pill"'));
+
+    // 2. Web App Manifest returns proper MIME type and installability metadata
+    const manifestRes = await fetch(`${baseUrl}/manifest.webmanifest`);
+    assert.equal(manifestRes.status, 200);
+    assert.ok(manifestRes.headers.get('content-type')?.startsWith('application/manifest+json'));
+    const manifest = await manifestRes.json();
+    assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.scope, '/');
+    assert.ok(manifest.short_name);
+    assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 4);
+    assert.ok(manifest.icons.some((i) => i.sizes === '192x192' && i.purpose === 'any'));
+    assert.ok(manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'any'));
+    assert.ok(manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'));
+    assert.ok(Array.isArray(manifest.file_handlers) && manifest.file_handlers.length >= 1);
+
+    // Every manifest icon must be served cleanly with matching content-type
+    for (const icon of manifest.icons) {
+      const iconRes = await fetch(`${baseUrl}/${icon.src}`);
+      assert.equal(iconRes.status, 200, `Icon ${icon.src} should return 200`);
+      const buf = Buffer.from(await iconRes.arrayBuffer());
+      assert.ok(buf.length > 100, `Icon ${icon.src} should be non-empty`);
+      if (icon.type === 'image/png') {
+        assert.equal(iconRes.headers.get('content-type'), 'image/png');
+        assert.deepEqual(buf.subarray(0, 4), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      }
+    }
+
+    // 3. Service Worker is served with scope header and all precached local paths exist
+    const swRes = await fetch(`${baseUrl}/sw.js`);
+    assert.equal(swRes.status, 200);
+    assert.ok(swRes.headers.get('content-type')?.startsWith('application/javascript'));
+    assert.equal(swRes.headers.get('service-worker-allowed'), '/');
+    const swSource = await swRes.text();
+    const assetBlock = /const SHELL_ASSETS = \[([\s\S]*?)\];/.exec(swSource);
+    assert.ok(assetBlock, 'SHELL_ASSETS array should exist in sw.js');
+    const precachePaths = [...assetBlock[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    assert.ok(precachePaths.length >= 15);
+    for (const assetPath of precachePaths) {
+      const res = await fetch(`${baseUrl}${assetPath}`);
+      assert.equal(res.status, 200, `Precached asset ${assetPath} must return 200`);
+    }
+  } finally {
+    await server.encoderManager.disposeAll();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

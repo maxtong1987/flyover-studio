@@ -2,14 +2,24 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0e14" />
+  <meta name="description" content="Turn Garmin .tcx and .gpx activity files into cinematic 3D terrain flyover videos exported as Instagram-ready H.264 MP4s." />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Flyover Studio" />
   <title>Flyover Studio — 3D TCX Route Videos for Instagram</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
   <link
     rel="stylesheet"
     href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.10.0/dist/maplibre-gl.css"
     crossorigin="anonymous"
   />
-  <link rel="stylesheet" href="styles.css?v=9" />
+  <link rel="stylesheet" href="styles.css?v=10" />
   <script
     src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.10.0/dist/maplibre-gl.js"
     crossorigin="anonymous"
@@ -32,6 +42,18 @@
       </div>
 
       <div class="topbar-status">
+        <span id="offline-pill" class="status-pill offline hidden" role="status">Offline</span>
+        <button type="button" id="btn-pwa-update" class="btn-pwa-action update hidden" title="Reload to apply new app version">
+          Update App
+        </button>
+        <button type="button" id="btn-install-pwa" class="btn-pwa-action hidden" title="Install Flyover Studio as an app">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span>Install App</span>
+        </button>
         <span id="encoder-pill" class="status-pill">Checking H.264 encoder…</span>
       </div>
     </header>
@@ -589,6 +611,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.mjs?v=9"></script>
+  <script type="module" src="js/app.mjs?v=10"></script>
 </body>
 </html>

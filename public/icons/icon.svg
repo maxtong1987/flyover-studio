@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141923" />
+      <stop offset="100%" stop-color="#0b0e14" />
+    </linearGradient>
+    <linearGradient id="badgeGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fc4c02" />
+      <stop offset="100%" stop-color="#ff7a33" />
+    </linearGradient>
+    <linearGradient id="routeGrad" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="55%" stop-color="#facc15" />
+      <stop offset="100%" stop-color="#ffffff" />
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#fc4c02" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#fc4c02" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Rounded dark studio tile -->
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bgGrad)" />
+  <rect x="8" y="8" width="496" height="496" rx="104" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="4" />
+  <circle cx="256" cy="240" r="220" fill="url(#glow)" />
+
+  <!-- Subtle 3D terrain contour lines -->
+  <path d="M72 368 Q170 326 256 352 T440 338" fill="none" stroke="#94a3b8" stroke-opacity="0.18" stroke-width="4" stroke-linecap="round" />
+  <path d="M88 408 Q186 372 268 394 T424 382" fill="none" stroke="#94a3b8" stroke-opacity="0.12" stroke-width="4" stroke-linecap="round" />
+
+  <!-- Brand emblem card -->
+  <rect x="96" y="92" width="320" height="320" rx="76" fill="url(#badgeGrad)" />
+
+  <!-- Stylized 3D mountain peaks matching Flyover Studio brand mark -->
+  <path
+    d="M150 322 L218 186 L272 266 L312 214 L366 322 Z"
+    fill="none"
+    stroke="#ffffff"
+    stroke-width="24"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Glowing GPS flyover trail sweeping over the ridge -->
+  <path
+    d="M156 346 C208 338 232 288 272 266 C306 248 326 218 358 176"
+    fill="none"
+    stroke="url(#routeGrad)"
+    stroke-width="14"
+    stroke-linecap="round"
+  />
+  <circle cx="358" cy="176" r="28" fill="#ffffff" fill-opacity="0.28" />
+  <circle cx="358" cy="176" r="15" fill="#ffffff" />
+</svg>

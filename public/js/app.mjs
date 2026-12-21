@@ -22,6 +22,7 @@ import {
   syncStudioControlsFromState,
   bindStudioControls
 } from './dom-bindings.mjs';
+import { initPwa, resolveShortcutSample } from './pwa.mjs';
 
 const state = createStudioState();
 const els = collectStudioElements(document);
@@ -531,6 +532,16 @@ async function bootstrap() {
     shareLastExport
   });
 
+  const pwa = initPwa({
+    installBtn: els.btnInstallPwa,
+    updateBtn: els.btnPwaUpdate,
+    offlinePill: els.offlinePill,
+    onOpenFile: handleFileObject,
+    onOnline: () => {
+      checkBackendHealth();
+    }
+  });
+
   const healthPromise = checkBackendHealth();
   updateStageLayout();
 
@@ -543,14 +554,21 @@ async function bootstrap() {
     mapScene.setRenderListener(() => drawHudForCurrentState());
     updateStageLayout();
     const health = await healthPromise;
-    let loadedFromDrive = false;
-    if (health?.defaultGdriveConfigured) {
-      loadedFromDrive = await loadLatestFromDefaultDrive({ refresh: false, silentFallback: true });
-    } else if (els.selectGdriveFile) {
-      els.selectGdriveFile.innerHTML = '<option value="">Paste a Drive link or set FLYOVER_GDRIVE_FOLDER_ID…</option>';
-    }
-    if (!loadedFromDrive) {
-      await loadSampleFile('samples/marin-headlands-trail-run.tcx');
+    const shortcutSample = resolveShortcutSample(window.location.search);
+    if (!pwa.wasLaunchFileHandled()) {
+      if (shortcutSample) {
+        await loadSampleFile(shortcutSample);
+      } else {
+        let loadedFromDrive = false;
+        if (health?.defaultGdriveConfigured) {
+          loadedFromDrive = await loadLatestFromDefaultDrive({ refresh: false, silentFallback: true });
+        } else if (els.selectGdriveFile) {
+          els.selectGdriveFile.innerHTML = '<option value="">Paste a Drive link or set FLYOVER_GDRIVE_FOLDER_ID…</option>';
+        }
+        if (!loadedFromDrive && !pwa.wasLaunchFileHandled()) {
+          await loadSampleFile('samples/marin-headlands-trail-run.tcx');
+        }
+      }
     }
     await mapScene.waitUntilLoaded();
     renderCurrentFrame();

@@ -85,6 +85,9 @@ export function collectStudioElements(doc = document) {
 
   return {
     encoderPill: byId('encoder-pill'),
+    offlinePill: byId('offline-pill'),
+    btnInstallPwa: byId('btn-install-pwa'),
+    btnPwaUpdate: byId('btn-pwa-update'),
     dropZone: byId('drop-zone'),
     fileInput: byId('tcx-file-input'),
     gdrivePanel: byId('gdrive-panel'),

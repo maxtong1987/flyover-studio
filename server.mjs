@@ -19,11 +19,13 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.tcx': 'application/xml; charset=utf-8',
   '.gpx': 'application/xml; charset=utf-8',
   '.xml': 'application/xml; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.ico': 'image/x-icon',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.mp4': 'video/mp4'
@@ -140,11 +142,13 @@ async function serveStaticFile(req, res, pathname) {
 function streamStaticPath(req, res, filePath, size) {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  const isServiceWorker = filePath === path.join(PUBLIC_DIR, 'sw.js');
   res.writeHead(200, {
     ...SECURITY_HEADERS,
     'Content-Type': contentType,
     'Content-Length': size,
-    'Cache-Control': 'no-store'
+    'Cache-Control': isServiceWorker ? 'no-cache' : 'no-store',
+    ...(isServiceWorker ? { 'Service-Worker-Allowed': '/' } : {})
   });
   if (req.method === 'HEAD') {
     res.end();
