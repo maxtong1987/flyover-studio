@@ -11,6 +11,13 @@
     "standalone",
     "minimal-ui"
   ],
+  "launch_handler": {
+    "client_mode": [
+      "focus-existing",
+      "auto"
+    ]
+  },
+  "handle_links": "preferred",
   "orientation": "any",
   "background_color": "#0b0e14",
   "theme_color": "#0b0e14",

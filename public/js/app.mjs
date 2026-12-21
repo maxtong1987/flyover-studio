@@ -22,7 +22,7 @@ import {
   syncStudioControlsFromState,
   bindStudioControls
 } from './dom-bindings.mjs';
-import { initPwa, resolveShortcutSample } from './pwa.mjs';
+import { initPwa, resolveRunlabHandoff, resolveShortcutSample } from './pwa.mjs';
 
 const state = createStudioState();
 const els = collectStudioElements(document);
@@ -34,7 +34,9 @@ let lastFrameTs = null;
 let activeExportAbort = null;
 let runlabLoaded = false;
 let pendingRunlabMessage = null;
+let pendingRunlabHandoff = null;
 let resolveRunlabWait = null;
+const consumedRunlabUrls = new Set();
 const gdriveState = {
   folderId: null,
   folderName: '',
@@ -514,6 +516,57 @@ async function checkBackendHealth() {
   }
 }
 
+function applyRunlabMetadata(title, sport) {
+  if (typeof title === 'string' && title.trim()) {
+    state.title = title.trim();
+    els.inputTitle.value = state.title;
+  }
+  if (typeof sport === 'string' && [...els.selectSport.options].some((o) => o.value === sport)) {
+    state.sport = sport;
+    els.selectSport.value = sport;
+  }
+}
+
+async function loadRunlabHandoff(handoff) {
+  if (!handoff?.url || consumedRunlabUrls.has(handoff.url)) return false;
+  consumedRunlabUrls.add(handoff.url);
+  setGdriveBusy(true);
+  setGdriveStatus('Loading GPS route from RunLab Tracker…');
+  try {
+    const res = await fetch(handoff.url, { mode: 'cors', credentials: 'omit', cache: 'no-store' });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || `RunLab TCX fetch failed (${res.status})`);
+    }
+    const xml = await res.text();
+    if (!xml.trim() || xml.length > 20 * 1024 * 1024) {
+      throw new Error('Invalid or oversized TCX from RunLab Tracker');
+    }
+    const disp = res.headers.get('Content-Disposition') || '';
+    const fnMatch = disp.match(/filename="([^"]+)"/i);
+    const fileName = fnMatch ? fnMatch[1] : 'runlab-activity.tcx';
+    const ok = loadActivityXml(xml, fileName);
+    if (ok) {
+      runlabLoaded = true;
+      applyRunlabMetadata(handoff.title, handoff.sport);
+      renderCurrentFrame();
+      setGdriveStatus(`Loaded "${fileName}" from RunLab Tracker`);
+      if (window.location.search.includes('runlab_tcx=')) {
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+      return true;
+    }
+    setGdriveStatus('');
+    return false;
+  } catch (err) {
+    setGdriveStatus('');
+    showError(err?.message || 'Unable to load GPS route from RunLab Tracker');
+    return false;
+  } finally {
+    setGdriveBusy(false);
+  }
+}
+
 function applyRunlabMessage(event) {
   const msg = event?.data;
   if (!msg || typeof msg !== 'object' || msg.type !== 'FLYOVER_LOAD_TCX') return;
@@ -535,14 +588,7 @@ function applyRunlabMessage(event) {
   const ok = loadActivityXml(xml, fileName);
   if (ok) {
     runlabLoaded = true;
-    if (typeof msg.title === 'string' && msg.title.trim()) {
-      state.title = msg.title.trim();
-      els.inputTitle.value = state.title;
-    }
-    if (typeof msg.sport === 'string' && [...els.selectSport.options].some((o) => o.value === msg.sport)) {
-      state.sport = msg.sport;
-      els.selectSport.value = msg.sport;
-    }
+    applyRunlabMetadata(msg.title, msg.sport);
     renderCurrentFrame();
     setGdriveStatus(`Loaded "${fileName}" from RunLab Tracker`);
     if (window.location.search.includes('source=runlab')) {
@@ -597,6 +643,22 @@ async function bootstrap() {
     updateBtn: els.btnPwaUpdate,
     offlinePill: els.offlinePill,
     onOpenFile: handleFileObject,
+    onLaunchUrl: async (targetUrl) => {
+      const handoff = resolveRunlabHandoff(targetUrl);
+      if (handoff) {
+        if (!mapScene) {
+          pendingRunlabHandoff = handoff;
+          return true;
+        }
+        return loadRunlabHandoff(handoff);
+      }
+      const sample = resolveShortcutSample(new URL(targetUrl).search);
+      if (sample && mapScene) {
+        await loadSampleFile(sample);
+        return true;
+      }
+      return false;
+    },
     onOnline: () => {
       checkBackendHealth();
     }
@@ -616,8 +678,12 @@ async function bootstrap() {
     const health = await healthPromise;
 
     const searchParams = new URLSearchParams(window.location.search);
+    const urlHandoff = pendingRunlabHandoff || resolveRunlabHandoff(window.location.search);
+    pendingRunlabHandoff = null;
     const isRunlabLaunch = searchParams.get('source') === 'runlab' && Boolean(window.opener);
-    if (pendingRunlabMessage) {
+    if (urlHandoff) {
+      await loadRunlabHandoff(urlHandoff);
+    } else if (pendingRunlabMessage) {
       const queued = pendingRunlabMessage;
       pendingRunlabMessage = null;
       applyRunlabMessage(queued);

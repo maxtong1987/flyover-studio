@@ -10,6 +10,34 @@ export function resolveShortcutSample(search = '') {
   return SHORTCUT_SAMPLES[key] || null;
 }
 
+export function resolveRunlabHandoff(searchOrUrl = '') {
+  if (!searchOrUrl) return null;
+  let params;
+  try {
+    if (/^https?:\/\//i.test(searchOrUrl)) {
+      params = new URL(searchOrUrl).searchParams;
+    } else {
+      params = new URLSearchParams(searchOrUrl);
+    }
+  } catch {
+    return null;
+  }
+  const rawUrl = (params.get('runlab_tcx') || '').trim();
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.pathname.startsWith('/api/telemetry/handoff/')) return null;
+    return {
+      url: parsed.toString(),
+      title: (params.get('title') || '').trim(),
+      sport: (params.get('sport') || '').trim()
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function isStandalonePwa(win = window) {
   try {
     return (
@@ -27,6 +55,7 @@ export function initPwa({
   updateBtn = null,
   offlinePill = null,
   onOpenFile = null,
+  onLaunchUrl = null,
   onOnline = null
 } = {}) {
   let deferredInstallPrompt = null;
@@ -101,8 +130,9 @@ export function initPwa({
   });
 
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (refreshing) return;
+      if (!hadController || refreshing) return;
       refreshing = true;
       window.location.reload();
     });
@@ -134,22 +164,27 @@ export function initPwa({
     }
   }
 
-  // 4. Web App File Handling API (open .tcx / .gpx directly in installed PWA)
+  // 4. Web App File Handling & Link Capturing API (open .tcx/.gpx or RunLab URLs directly in installed PWA)
   let launchFileHandled = false;
   if (typeof window !== 'undefined' && 'launchQueue' in window && typeof window.launchQueue?.setConsumer === 'function') {
     window.launchQueue.setConsumer(async (launchParams) => {
-      if (!launchParams?.files?.length || typeof onOpenFile !== 'function') return;
-      for (const handle of launchParams.files) {
-        try {
-          const file = await handle.getFile();
-          if (file) {
-            launchFileHandled = true;
-            onOpenFile(file);
-            break;
+      if (launchParams?.files?.length && typeof onOpenFile === 'function') {
+        for (const handle of launchParams.files) {
+          try {
+            const file = await handle.getFile();
+            if (file) {
+              launchFileHandled = true;
+              onOpenFile(file);
+              return;
+            }
+          } catch {
+            // Ignore unreadable handle
           }
-        } catch {
-          // Ignore unreadable handle
         }
+      }
+      if (launchParams?.targetURL && typeof onLaunchUrl === 'function') {
+        const handled = await onLaunchUrl(launchParams.targetURL);
+        if (handled) launchFileHandled = true;
       }
     });
   }
